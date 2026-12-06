@@ -1,0 +1,17 @@
+{
+  "category": "music",
+  "short_description": "Spotify now playing with a live equalizer, timed lyrics, wheel skip and volume.",
+  "description": "Busify shows what is playing on Spotify right now and lets you control it from the BUSY Bar.\n\nWhat you see:\n- Title and artist, scrolling when they are too long\n- A live equalizer that moves at the tempo of the song\n- A progress line along the bottom\n- Small flags next to some artists\n- A slow green glow on the edge LED while a song plays\n\nControls:\n- Turn the wheel to skip to the next or previous song. One scroll is one skip.\n- Press the wheel to switch between skip mode and volume mode.\n- Press Start to pause or play.\n- Hold Start to turn lyrics mode on or off. This is experimental, see below.\n\nSetup:\n1. Create an app at developer.spotify.com and copy its client ID.\n2. Get a refresh token for your Spotify account with the scopes user-read-playback-state and user-modify-playback-state.\n3. Open the settings of Busify on the bar and enter the client ID, the client secret if your token needs one, and the refresh token.\n\nSkipping, pausing and volume need Spotify Premium and an active Spotify device.\n\nSettings:\n- Visualizer delay moves the equalizer earlier or later.\n- Lyrics timing moves the lyric lines earlier or later.\n- LED fade turns the edge LED glow on or off.\n- Auto off address is optional. If you enter an address, Busify calls it after 10 minutes without music. Leave it empty to turn this off.\n\nLyrics mode, experimental:\nHold Start for a launch animation and synced lyrics from LRCLIB. It can be slow to load, and on a song change the app may stop responding. If that happens, restart the bar. Lyrics are off every time the app starts.\n\nPrivacy:\nBusify talks to Spotify, to ReccoBeats for the tempo of the song and, only while lyrics mode is on, to LRCLIB, which receives the song title, the first artist and the length. Nothing else leaves the bar. Busify does not collect or store anything about you.",
+  "changelog": "First version of Busify. It shows what is playing on Spotify and lets you control it from the bar.\n\n- Now playing screen with title, artist, a progress line and a live equalizer that follows the tempo of the song\n- Scrolling for long titles and artist names, with a soft fade at the edges\n- Small flags next to some artists\n- Wheel skips to the next or previous song, wheel press switches between skip and volume mode\n- Start pauses and plays\n- A slow green glow on the edge LED while a song plays\n- Synced lyrics mode with a launch animation, hold Start to turn it on or off. This is experimental and may be slow or stop the app on a song change, restart the bar if that happens.\n- Settings for visualizer delay, lyrics timing, LED glow and an optional auto off address\n\nSkipping, pausing and volume need Spotify Premium.",
+  "screenshots": [
+    "screenshots/front-4.png",
+    "screenshots/front-5.png",
+    "screenshots/front-8.png",
+    "screenshots/front-9.png",
+    "screenshots/front-10.png"
+  ],
+  "back_screenshots": [
+    "screenshots/back-1.png",
+    "screenshots/back-2.png"
+  ]
+}

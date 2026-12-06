@@ -1,0 +1,62 @@
+{
+  "format_version": 1,
+  "version": 1,
+  "fields": {
+    "client_id": {
+      "type": "string",
+      "label": "Spotify client ID",
+      "description": "From your app at developer.spotify.com",
+      "default": "",
+      "max_length": 64
+    },
+    "client_secret": {
+      "type": "string",
+      "label": "Spotify client secret",
+      "description": "Optional. Leave empty if the refresh token was issued with PKCE",
+      "default": "",
+      "max_length": 64,
+      "sensitive": true
+    },
+    "refresh_token": {
+      "type": "string",
+      "label": "Spotify refresh token",
+      "description": "Needs the user-read-playback-state scope",
+      "default": "",
+      "max_length": 255,
+      "sensitive": true
+    },
+    "bar_delay_ms": {
+      "type": "string",
+      "label": "Visualizer delay (ms)",
+      "description": "Higher = bars later. Default 120",
+      "default": "120",
+      "max_length": 6
+    },
+    "lyrics_delay_pct": {
+      "type": "string",
+      "label": "Lyrics timing (percent)",
+      "description": "Lower = lyrics sooner, higher = later. Default 100",
+      "default": "100",
+      "max_length": 4
+    },
+    "timed_leds": {
+      "type": "boolean",
+      "label": "LED fade",
+      "description": "Edge LED fades in and out while a song plays",
+      "default": true
+    },
+    "auto_off_url": {
+      "type": "string",
+      "label": "Auto off address",
+      "description": "Optional. Called after 10 min without music. Leave empty to turn off",
+      "default": "",
+      "max_length": 120
+    },
+    "debug_mode": {
+      "type": "boolean",
+      "label": "Remote control mode",
+      "description": "4 Start presses within 10 s switch lyrics, for remote control",
+      "default": false
+    }
+  }
+}

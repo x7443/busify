@@ -1,0 +1,9 @@
+# Kept out of the public repository by BUSY Bar Emulator
+node_modules/
+dist/
+.busy/
+submission/
+.DS_Store
+._*
+Thumbs.db
+desktop.ini

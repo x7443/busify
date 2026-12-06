@@ -1,0 +1,10 @@
+{
+  "name": "busify2",
+  "version": "0.3.137",
+  "private": true,
+  "description": "Spotify now-playing app for the BUSY Bar (app.dacreator.busify). Built with tools/pack.ps1; this file only lets the BUSY Bar Emulator open the folder.",
+  "devDependencies": {
+    "@busy-app/cli": "^0.6.0"
+  }
+}
+
