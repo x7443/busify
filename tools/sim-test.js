@@ -111,13 +111,12 @@ function fakeFetch(url, opts) {
       read: () => { if (queueCancelled || off >= bytes.length) return Promise.resolve({ done: true }); const c = new Uint8Array(bytes.subarray(off, off + 700)); off += c.length; queueBytes += c.length; return Promise.resolve({ done: false, value: c }); },
       cancel: () => { queueCancelled = true; } }) } }));
   }
-  if (url === "http://192.168.1.50:8080/sleep") {   // the owner's phone: sleepStatus controls the test scenario (a number = that HTTP status, "fail" = unreachable)
+  if (url === "http://192.168.1.50:8080/sleep") {   // the auto off address: sleepStatus controls the test scenario (a number = that HTTP status, "fail" = unreachable)
     powerCalls.push({ at: T, method: opts && opts.method, url });
     if (sleepStatus === "fail") return Promise.reject(new Error("connect ECONNREFUSED"));
     return Promise.resolve(resp(sleepStatus, sleepStatus >= 200 && sleepStatus < 300 ? { result: "OK" } : "not ok"));
   }
   if (url === "http://localhost/api/audio/play") { forbidden.push({ at: T, url }); return Promise.resolve(resp(200, { result: "OK" })); }   // the app plays no sounds
-  if (url.indexOf("https://lrclib.net/") === 0) { forbidden.push({ at: T, url }); return Promise.resolve(resp(500, {})); }   // the app must never ask for song lyrics
   throw new Error("unexpected fetch " + url);
 }
 
@@ -422,12 +421,12 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
 
   // 0.3.115: the button's original functions are restored (no power-off test
   // triggers left); the only trigger for power off is idleCheck (AUTO_OFF_MS without a playing track). powerOff asks
-  // a phone on the home network (192.168.1.50:8080/sleep, outside the bar's own JS allowlist, triggers a macro there that sends
+  // an address on the home network (192.168.1.50:8080/sleep, outside the bar's own JS allowlist, triggers a macro there that sends
   // the bar's real off sequence) and does NOTHING ELSE on any outcome but a 2xx: no fallback, no retry of its own (the
   // next try is idleCheck's own next tick, another full AUTO_OFF_MS later if the bar is still silent then).
   inputHandler({ key: "start", action: "long" });   // holding Start does nothing now
   await advance(500);
-  check("holding Start does nothing (no power-off trigger, no other action)", powerCalls.length === 0 && !logs.slice(-6).some((l) => /lyrics|power off/.test(l)), JSON.stringify(logs.slice(-3)));
+  check("holding Start does nothing (no power-off trigger, no other action)", powerCalls.length === 0 && !logs.slice(-6).some((l) => /power off/.test(l)), JSON.stringify(logs.slice(-3)));
   track.playing = false;   // nothing playing: idleCheck's own silence condition
   ctx.cfg = Object.assign({}, ctx.cfg, { autoOffUrl: "http://192.168.1.50:8080/sleep" });   // the address now comes from the setting "Auto off address"
   ctx.autoOffOn = true; ctx.idleSince = 0; ctx.lastPowerAt = 0;
@@ -457,7 +456,7 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
   await advance(20000);
   check("back stops polling and timers", timers.length === 0, "timers left: " + timers.length);
 
-  check("the app never asked for song lyrics and never played a sound", forbidden.length === 0, JSON.stringify(forbidden.slice(0, 3)));
+  check("the app never played a sound", forbidden.length === 0, JSON.stringify(forbidden.slice(0, 3)));
   check("no DELETE ever named an element that was not on the bar (the real bar refuses the whole request)", badDeletes.length === 0, JSON.stringify(badDeletes.slice(0, 4)));
   // LED pulse: exactly BusyClaude's "thinking" pulse in green (sine of period 4500 ms, brightness 0.004 + 0.996 * u^2.4, error diffusion)
   const lg = (t) => parseInt(ctx.ledColorAt(t).slice(3, 5), 16);

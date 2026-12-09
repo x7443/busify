@@ -7,3 +7,13 @@ submission/
 ._*
 Thumbs.db
 desktop.ini
+
+# Private working files: never part of the shared repository
+CLAUDE.md
+docs/
+.claude/
+assets/
+visualizer-kit/
+tools/ship.ps1
+tools/upload-assets.sh
+*.tgz

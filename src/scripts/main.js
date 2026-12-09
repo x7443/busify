@@ -96,7 +96,7 @@ function report(err) {
   console.error(LOG + (err && err.message ? err.message : String(err)));
 }
 
-// Action timing. Added 2026-12-04 for the stress test: every user action starts a trace (traceBegin) and the places
+// Action timing, for debugging: every user action starts a trace (traceBegin) and the places
 // where its effects become visible mark it (traceMark), each mark once, logged as "t <action> <what> <ms> ms" counted
 // from the moment the app got the input. Marks: screen (the first draw that includes the action was answered), title (a
 // new title was drawn), spotify (the Spotify request was answered), confirmed (a poll showed the new state),
@@ -1139,7 +1139,7 @@ function tick() {
 
 // ---------- Status LED ----------
 // The LED on the bar's edge pulses slowly while a song plays. Method taken from the
-// "Claude Code" BUSY Bar app (Downloads/BusyClaude): the only LED control in the API is `led_notification_color`
+// "Claude Code" BUSY Bar app: the only LED control in the API is `led_notification_color`
 // (#RRGGBBAA) on /api/display/draw, there is no brightness field, so the brightness goes INTO the colour (RGB scaled)
 // and the colour is sent again every LED_STEP_MS; the rounding error of each channel is carried to the next step
 // (dithering) so 8-bit steps do not show. Each update is one small draw of an invisible 1x1 rectangle (`ledtick`;
@@ -1463,10 +1463,10 @@ function toggleWheelMode() {
 // not only "off", is refused for a request tagged as coming from a JS app (every fetch an app makes carries that tag,
 // and the app cannot remove it) - confirmed on the real bar, HTTP 403 Forbidden from every address tried, including
 // the quit+off fallback. Chasing that further is a dead end.
-// What DOES work (owner 2026-12-04): a device OUTSIDE the bar's JS sandbox is not tagged and is not refused. The
-// owner's phone runs a macro that is triggered by this one request and sends the bar its own real off sequence over
-// the network; that is not this app's concern, only that the request reaches the phone. One trigger only: after
-// AUTO_OFF_MS (10 min) without a playing track, checked every AUTO_OFF_CHECK_MS. If the phone cannot be reached, or
+// What DOES work: a device OUTSIDE the bar's JS sandbox is not tagged and is not refused. The setting "Auto off address"
+// names such a device (for example a phone running a macro) that is triggered by this one request and sends the bar its
+// own real off sequence over the network; that is not this app's concern, only that the request reaches it. One trigger only: after
+// AUTO_OFF_MS (10 min) without a playing track, checked every AUTO_OFF_CHECK_MS. If the address cannot be reached, or
 // answers anything but success, nothing else happens: the bar stays on, and idleCheck tries again after another full
 // AUTO_OFF_MS of continued silence (not sooner: lastPowerAt's one-minute guard is unrelated to this, it only stops two
 // calls within the same tick from overlapping).
