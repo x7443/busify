@@ -33,7 +33,10 @@ var SCROLL_PASS_START_MS = 600;       // scroll_start_delay inside a pass (alter
 var SCROLL_NEVER_MS = 3600000;        // scroll_repeat_delay: a pass never repeats on its own
 var SCROLL_GAP_AFTER_MS = 1500;       // quiet time after a pass before the other line may start
 var SCROLL_PX_PER_S = SCROLL_RATE / 60;   // 25 px/s at SCROLL_RATE 1500 px per minute
-var PX_PER_CHAR_BOLD = 6.5, PX_PER_CHAR_SMALL = 3.8;
+var PX_PER_CHAR_SMALL = 3.8;
+// Advance of each character 32..126 in the "bold" title font, including the 1 px gap, as (charCode - 48); measured on
+// the emulator from the screen. An estimate per letter put a fade over titles that fit and never scroll.
+var BOLDW = "54489982444734467777777777235757:777766775676:877777778;777464757666666665565866665666787665456";
 var SCROLL_FADE_END_FRACTION = 0.85;  // the left fade ends at this fraction of the estimated pass
 var SCROLL_FADE_NEED_FRACTION = 1.1;  // the left fade is used only from this fraction of the box: between 0.85 and this the text may not really move, and a fade over a still line looks like a glitch
 var SCROLL_NEED_FRACTION = 0.85;      // a line counts as long (needs a pass) from this fraction of its box width: errs on the side of scrolling
@@ -83,8 +86,6 @@ var trackId = "";             // Spotify track id the equalizer file was chosen 
 var eqFile = "";              // animation file for that track
 var shownId = "", shownMs = 0;    // what the progress bar last showed, to keep it from stepping backwards
 var lastTrack = null;         // last poll result for a track, to redraw when the tempo arrives
-var onBar = {};               // element ids drawn on the bar and not deleted since (unlike `sent`, survives a cache reset)
-var layoutNow = "normal";     // "normal" or "lyrics": which layout the last draw used
 
 // Log lines. Real failures go through console.error (shown as errors in the log); everything else is information
 // and goes through console.log.
@@ -99,7 +100,7 @@ function report(err) {
 // where its effects become visible mark it (traceMark), each mark once, logged as "t <action> <what> <ms> ms" counted
 // from the moment the app got the input. Marks: screen (the first draw that includes the action was answered), title (a
 // new title was drawn), spotify (the Spotify request was answered), confirmed (a poll showed the new state),
-// newtrack (a poll showed the new song), chime / fill / burst / lyrics for the lyrics toggle. Only logs, no behaviour.
+// newtrack (a poll showed the new song). Only logs, no behaviour.
 var traces = {};
 function traceBegin(name) { traces[name] = { t0: Date.now() }; return traces[name]; }
 function traceMark(name, what) {
@@ -118,7 +119,6 @@ function traceShown(names, ids) {
   for (var i = 0; i < names.length; i++) {
     traceMark(names[i], "screen");
     if (names[i] === "wheel" && ids.indexOf("title") >= 0) traceMark("wheel", "title");
-    if (names[i] === "lyrics" && ids.indexOf("ly1") >= 0) traceMark("lyrics", "lyrics");
   }
 }
 
@@ -196,7 +196,17 @@ function textEl(id, text, font, y, color, width, z, pauseMs, scroll) {
 // running; the line that has been ready longest goes first (the title on a tie). With a short title only the
 // artist scrolls, every ARTIST_SCROLL_PAUSE_MS after its pass.
 var scrollKey = "", scrollPass = { title: 0, artist: 0 }, scrollReady = { title: 0, artist: 0 }, scrollBusyUntil = 0;
-function textPx(text, font) { return text.length * (font === "bold" ? PX_PER_CHAR_BOLD : PX_PER_CHAR_SMALL); }
+function textPx(text, font) {
+  if (font !== "bold") return text.length * PX_PER_CHAR_SMALL;
+  var w = 0;
+  for (var i = 0; i < text.length; i++) {
+    var c = text.charCodeAt(i) - 32;
+    w += c >= 0 && c < 95 ? BOLDW.charCodeAt(c) - 48 : 7;
+  }
+  return w > 0 ? w - 1 : 0;   // no gap after the last glyph
+}
+// The title width is exact, so it is long only when it is wider than its box; the artist width is an estimate.
+function isLong(text, font, box) { return textPx(text, font) > (font === "bold" ? box : box * SCROLL_NEED_FRACTION); }
 function scrollAdvance(frame) {
   if (frame.scroll !== true) { scrollKey = ""; scrollPass.title = 0; scrollPass.artist = 0; scrollFade.title.until = 0; scrollFade.artist.until = 0; return; }
   var now = Date.now(), sep = String.fromCharCode(10), key = frame.title + sep + frame.artist + sep + artistW();
@@ -211,13 +221,13 @@ function scrollAdvance(frame) {
   ], pick = null;
   for (var i = 0; i < lines.length; i++) {
     var L = lines[i];
-    if (textPx(L.text, L.font) <= L.box * SCROLL_NEED_FRACTION || scrollReady[L.id] > now) continue;
+    if (!isLong(L.text, L.font, L.box) || scrollReady[L.id] > now) continue;
     if (pick === null || scrollReady[L.id] < scrollReady[pick.id]) pick = L;
   }
   if (pick === null) return;
   var passMs = SCROLL_PASS_START_MS + textPx(pick.text, pick.font) / SCROLL_PX_PER_S * 1000;
   scrollPass[pick.id]++;
-  var fadeOk = textPx(pick.text, pick.font) > pick.box * SCROLL_FADE_NEED_FRACTION;
+  var fadeOk = pick.font === "bold" || textPx(pick.text, pick.font) > pick.box * SCROLL_FADE_NEED_FRACTION;
   scrollFade[pick.id].from = now + SCROLL_PASS_START_MS;
   scrollFade[pick.id].until = !fadeOk ? 0 : now + SCROLL_PASS_START_MS + (passMs - SCROLL_PASS_START_MS) * SCROLL_FADE_END_FRACTION;
   scrollBusyUntil = now + passMs + SCROLL_GAP_AFTER_MS;
@@ -255,10 +265,10 @@ function leftFadeEl(id, line, y, h) {
            fill: "gradient_h", fill_colors: ["#000000" + ah, "#00000000"], border_width: 0, z_index: 3, display: "front" };
 }
 // The title's right fade exists only while the title is long enough to need scrolling (same test as the scheduler,
-// SCROLL_NEED_FRACTION of the box); for a short title it is sent fully clear (the draw cache cannot remove an element).
+// isLong); for a short title it is sent fully clear (the draw cache cannot remove an element).
 function titleFadeEl(title) {
   var el = fadeEl("titlefade", 0, TITLE_W);
-  if (textPx(title, TITLE_FONT) <= TITLE_W * SCROLL_NEED_FRACTION) el.fill_colors = ["#00000000", "#00000000"];
+  if (!isLong(title, TITLE_FONT, TITLE_W)) el.fill_colors = ["#00000000", "#00000000"];
   return el;
 }
 function artistFadeEl() { return fadeEl("artistfade", ARTIST_FADE_Y, artistW(), ARTIST_FADE_H); }   // rows 9..14, above the progress line on row 15
@@ -271,7 +281,7 @@ function artistFadeEl() { return fadeEl("artistfade", ARTIST_FADE_Y, artistW(), 
 // transparent, because the draw cache can add or change an element but cannot remove one. z 4, above the artist fade.
 // Pixel characters: the bar accepts letters like these (tested 0.3.59: R W L S B Y G N all valid) as well as . # - =;
 // "m" and "+" are rejected. The colours are my picks for 72x16 LEDs, not official palettes.
-var FLAG_Y = ARTIST_Y + 2, FLAG_MAX_END = 55;   // the flags sit 2 px after the name (lyWidth), but must end by x=55 at the latest: a longer name gets them as a badge over the end of the artist box, clear of the mode icon at x=57/58
+var FLAG_Y = ARTIST_Y + 2, FLAG_MAX_END = 55;   // the flags sit 2 px after the name (smallWidth), but must end by x=55 at the latest: a longer name gets them as a badge over the end of the artist box, clear of the mode icon at x=57/58
 var FLAG_COLORS = { R: "#CE1126", W: "#FFFFFF", L: "#40A0F0", S: "#75AADB", B: "#0033A0", Y: "#FCD116", G: "#006847", N: "#8C5A2B" };
 var FLAGS = {
   PR: ["LRRRRRR", "LLWWWWW", "WLLRRRR", "LLWWWWW", "LRRRRRR"],   // light blue triangle with a white star pixel, red and white stripes
@@ -337,7 +347,7 @@ function flagEl(artist) {
     for (var ch in used) head.push(ch + " c " + FLAG_COLORS[ch]);
   }
   var width = n === 0 ? 7 : 7 * n + (n - 1);
-  return { id: "flag", type: "xpmbitmap", data: head.concat(rows).join(nl), x: Math.min(lyWidth(artist) + 2, FLAG_MAX_END - width), y: FLAG_Y, align: "top_left", opacity: 100, z_index: 4, display: "front" };
+  return { id: "flag", type: "xpmbitmap", data: head.concat(rows).join(nl), x: Math.min(smallWidth(artist) + 2, FLAG_MAX_END - width), y: FLAG_Y, align: "top_left", opacity: 100, z_index: 4, display: "front" };
 }
 function countKeys(o) { var n = 0; for (var k in o) n++; return n; }
 
@@ -425,13 +435,6 @@ function eqEl(file) {
 // A frame is { title, artist, titleColor, artistColor, progress, eqFile, scroll }. eqFile is null when no
 // equalizer should show (paused, nothing playing, messages).
 function elementsFor(frame) {
-  if (typeof frame.lyric === "string") {   // lyrics layout: only the current lyric line and the progress line
-    scrollAdvance({ scroll: false });      // forget the title/artist scrolling; it starts over when the normal screen returns
-    var lyr = lyEls(frame.lyric, frame.scroll === true);
-    lyr.push(noteEl(frame.lyric.replace(/\s/g, "") === "" && frame.lyricFound === true && !frame.glow));   // static note only while paused; playing, the note is inside the gn_ glow file
-    if (frame.glow) lyr.push(glowEl(frame.glow));
-    return lyr;
-  }
   scrollAdvance(frame);
   var auto = frame.scroll === "auto";
   var els = [
@@ -459,19 +462,6 @@ function clearEq() {
   }, report);
 }
 
-// Remove elements of the other layout (title, artist, fades, icon and flag when lyrics start; the lyric lines when
-// they end). Never blocks the draw: a failure is logged and the ids are dropped from the books anyway.
-function clearIds(ids) {
-  return fetch("http://localhost/api/display/draw", {
-    method: "DELETE",
-    body: JSON.stringify({ application_name: APP_ID, element_ids: ids })
-  }).then(function (res) {
-    if (!res.ok) report(new Error("clear layout HTTP " + res.status));
-  }, report).then(function () {
-    for (var i = 0; i < ids.length; i++) { delete sent[ids[i]]; delete onBar[ids[i]]; }
-  });
-}
-
 // Redrawing an element restarts its scroll, so send only elements that changed.
 function draw(frame) {
   if (stopped) return;
@@ -480,28 +470,15 @@ function draw(frame) {
   drawing = true;
 
   var clearFirst = !frame.eqFile && sent.eq !== undefined;
-  var layout = typeof frame.lyric === "string" ? "lyrics" : "normal";
-  layoutNow = layout;
-  var stale = layout === "lyrics" ? NORMAL_IDS : LYRIC_IDS, gone = [];
-  for (var g = 0; g < stale.length; g++) if (onBar[stale[g]]) gone.push(stale[g]);
-  if (layout === "lyrics" && !frame.glow && onBar.lyglow) gone.push("lyglow");   // paused: no pulsing outline
   (clearFirst ? clearEq() : Promise.resolve()).then(function () {
-    return gone.length ? clearIds(gone) : null;
-  }).then(function () {
     var changed = [], next = {}, els = elementsFor(frame);
     for (var i = 0; i < els.length; i++) {
-      // 0.3.125: while the lyrics animation covers the screen the equalizer is left alone: a redraw of it (the tempo swap
-      // comes a few seconds after a song is noticed) showed through on the right side of the green screen, a flicker
-      // right before the lyrics (owner). The books keep the old file, so it is sent again if it differs once the animation is gone.
-      if (els[i].id === "eq" && introOn && layout === "normal") continue;
       var json = JSON.stringify(els[i]);
       next[els[i].id] = json;
       if (sent[els[i].id] !== json) changed.push(els[i]);
     }
     var extras = extraEls;
     extraEls = [];
-    if (layout === "lyrics") extras = [];                      // the lyrics layout never shows the skip icon
-    if (layout === "lyrics" && skipAnimOnBar) clearSkipAnim();   // one that is still on the bar (it keeps its last frame) goes now
     for (var xe = 0; xe < extras.length; xe++) changed.push(extras[xe]);
     if (!changed.length) { traceShown(frame.tr, []); return; }
     var onlyBar = true;
@@ -516,52 +493,26 @@ function draw(frame) {
         ledDrawLag = Math.round((ledDrawLag * 3 + Math.min(1500, Date.now() - postAt)) / 4);   // how long a draw takes to land: its LED colour is picked for that moment
         if (ledSent) { ledLit = ledSent !== "#000000FF"; ledColor = ledSent; }
         for (var k in next) sent[k] = next[k];
+        var shownIds = [];
         for (var q = 0; q < changed.length; q++) {
           if (changed[q].id === "skipanim") skipAnimLanded();
-          else onBar[changed[q].id] = true;
+          shownIds.push(changed[q].id);
         }
-        var shownIds = [];
-        for (var sq = 0; sq < changed.length; sq++) shownIds.push(changed[sq].id);
         traceShown(frame.tr, shownIds);
-        if (lyTailFireAt !== 0) {   // a tail swap was waiting: learn how long it took
-          var lag = Math.min(LY_TAIL_LAG_MAX, Date.now() - lyTailFireAt);
-          lyTailFireAt = 0;
-          lyTailLag = Math.round((lyTailLag + lag) / 2);
-          note(LOG + "tail swap took " + lag + " ms, next one " + Math.round(lyTailLag * 0.9) + " ms early");
-        }
-        for (var le = 0; le < changed.length; le++) {   // the equalizer / glow file just started: the LED counts its beats from now
-          if (changed[le].id !== "eq" && changed[le].id !== "lyglow") continue;
-          var lm = /_(\d+)\.anim$/.exec(changed[le].path || "");
-          if (lm) { ledBeatMs = 600000 / Number(lm[1]); ledT0 = postAt + LED_START_LAG_MS; }
-        }
-        lySchedTails(changed, postAt);
-        var lyShown = false;
-        for (var ls = 0; ls < changed.length; ls++) if (changed[ls].id === "ly1" || changed[ls].id === "ly2") lyShown = true;
-        if (lyShown && frame.lyT !== undefined) {
-          var took = Date.now() - postAt;
-          lyDrawLag = Math.round((lyDrawLag * 3 + Math.min(LY_LEAD_MAX_MS, took)) / 4);
-          if (lyLagLogged < 14 && lastTrack) {   // the first lines of a song: how late did each land against our own clock
-            lyLagLogged++;
-            var nowLp = positionMs(lastTrack) + (100 - lyricsDelayPct) * LY_PCT_MS;
-            note(LOG + "lyric line " + lyLagLogged + " late " + (nowLp - frame.lyT) + " ms (draw took " + took + " ms, lead " + lyLead() + " ms)");
-          }
-        }
         if (next.bar !== undefined) barSentAt = Date.now();
       } else {
         sent = {};  // a higher-priority app may own the screen: resend everything next time
-        lyTailFireAt = 0;
       }
     });
   }).then(null, function (err) {
     sent = {};
-    lyTailFireAt = 0;
     report(err);
   }).then(function () {
     drawing = false;
     var p = pendingFrame;
     pendingFrame = null;
     // A frame queued while a draw was in flight was built with an older position (seconds old when the bar is slow):
-    // build it again from the track so a lyric line is never sent late.
+    // build it again from the track so it is never sent with an old position.
     if (p && p.track && lastTrack) p = frameFor(lastTrack);
     if (p && !stopped) draw(p);
   });
@@ -584,7 +535,7 @@ function drawNow(frame, ids) {
     body: JSON.stringify(ledNow(ledDrawLag) ? { application_name: APP_ID, priority: 50, led_notification_color: ledSent, elements: changed } : { application_name: APP_ID, priority: 50, elements: changed })
   }).then(function (res) {
     if (!res.ok) { sent = {}; return; }
-    for (var k in jsons) { sent[k] = jsons[k]; onBar[k] = true; }
+    for (var k in jsons) sent[k] = jsons[k];
     traceShown(frame.tr, ids);
   }, report);
 }
@@ -606,8 +557,6 @@ function loadConfig() {
       clientSecret: typeof v.client_secret === "string" ? v.client_secret : "",
       refreshToken: typeof v.refresh_token === "string" ? v.refresh_token : "",
       barDelay: typeof v.bar_delay_ms === "string" ? v.bar_delay_ms : "",
-      lyricsDelay: typeof v.lyrics_delay_pct === "string" ? v.lyrics_delay_pct : "",
-      debug: v.debug_mode === true,
       led: v.timed_leds !== false,
       autoOffUrl: typeof v.auto_off_url === "string" ? v.auto_off_url.replace(/^\s+|\s+$/g, "") : ""
     };
@@ -794,7 +743,6 @@ function lookupTempo(id, isrc) {
 // the Spotify request goes out as before, and the poll that follows confirms it or corrects it. While Spotify is still
 // switching, a poll that reports the OLD song is ignored for SKIP_HOLD_MS (skipHold) so the title does not flip back.
 var SKIP_GUESS = true;   // false: no switching at the moment of a skip, the screen waits for the poll as before
-var lySkipHold = false, lySkipHoldTimer = null;   // set by a skip while lyrics mode is on: the normal view shows until the new song is known
 var HISTORY_MAX = 1, trackHistory = [], NEXT_SONG_DELAY_MS = 3000, SKIP_HOLD_MS = 4000, SKIP_RESTART_MS = 3000;
 var nextSong = { forId: "", list: [] }, nextSongTimer = null, nextSongBusy = false, nextSongTries = 0, skipHold = null;
 function historyPush(t) {
@@ -811,8 +759,7 @@ function nextSongRun() {
   if (stopped || !lastTrack || !lastTrack.isTrack || !lastTrack.playing || lastTrack.guess) return;
   var cur = lastTrack.id;
   if (nextSong.forId === cur && nextSong.list.length) return;   // once per song, again when the list ran out
-  if (pollInFlight || nextSongBusy || tempoBusy || tempoTimer !== null || introOn || introWait || queuedSkips > 0 ||
-      (lyrics.id === cur && lyrics.state === "loading")) {   // a quiet moment only (0.3.113: also while the current song's own lyrics lookup is in flight)
+  if (pollInFlight || nextSongBusy || tempoBusy || tempoTimer !== null || queuedSkips > 0) {   // a quiet moment only
     if (++nextSongTries <= 6) nextSongTimer = setTimeout(nextSongRun, 2000);
     return;
   }
@@ -858,32 +805,13 @@ function skipGuess(dir) {
 // Called when a new track id shows up: use the default file at once, then look the tempo up ONCE for this
 // track id, in the background, a few seconds later so two heavy requests do not land together. The file is
 // swapped when the answer arrives (that restarts the animation, which is expected).
-function lySkipHoldEnd() {
-  if (lySkipHoldTimer !== null) { clearTimeout(lySkipHoldTimer); lySkipHoldTimer = null; }
-  lySkipHold = false;
-}
 function onNewTrack(r) {
   traceMark("wheel", "newtrack");
-  lySkipHoldEnd();
-  lyLagLogged = 0;
   if (lastTrack && lastTrack.isTrack && lastTrack.id && lastTrack.id !== r.id && !(r.guess && r.back)) historyPush(lastTrack);   // going back (a guess) must not push the song we leave
   if (r.isTrack && !r.guess) nextSongSoon(NEXT_SONG_DELAY_MS);
   else if (r.isTrack) nextSongSoon(NEXT_SONG_DELAY_MS + 2000);
   trackId = r.id;
   eqFile = pickFile(null);
-  if (lyricsOn) {   // a new song replays the launch animation while lyrics are on, after the song has been on screen a few seconds
-    introStop();
-    if (r.isTrack) {
-      introWait = true;   // the normal screen of the new song until the animation starts
-      introDelayTimer = setTimeout(function () {
-        introDelayTimer = null;
-        introWait = false;
-        if (lyricsOn && lastTrack && lastTrack.id === r.id) introStart();
-        else if (lastTrack) draw(frameFor(lastTrack));
-      }, INTRO_SONG_DELAY_MS);
-    }
-  }
-  lyricsSchedule(r);
   if (tempoTimer !== null) { clearTimeout(tempoTimer); tempoTimer = null; }
   if (!r.id || !r.isTrack) {
     note(LOG + "no tempo lookup for this item");
@@ -941,8 +869,6 @@ function frameFor(r) {
   if (r.id === shownId && shownMs > pos && shownMs - pos < STALE_MS) pos = shownMs;
   shownId = r.id;
   shownMs = pos;
-  var showLyrics = lyricsOn && !lySkipHold && !introOn && !introWait && lyrics.id === r.id && (lyrics.state === "found" || lyrics.state === "none");
-  lyLineTimerClear();   // set again below when this frame shows lyrics
   var f = {
     track: true,   // built from a track: a queued copy is rebuilt with a fresh position before it is sent
     title: ascii(r.title),
@@ -950,295 +876,28 @@ function frameFor(r) {
     titleColor: r.playing ? WHITE : GREY,
     artistColor: GREEN,  // same green as the progress bar
     progress: r.durationMs > 0 ? pos / r.durationMs : 0,
-    eqFile: r.playing && !showLyrics ? eqFile : null,
+    eqFile: r.playing ? eqFile : null,
     scroll: !!r.playing   // true while playing (scrolling is scheduled by scrollAdvance); false: paused text is static
   };
-  if (showLyrics) {
-    var lp = pos + (100 - lyricsDelayPct) * LY_PCT_MS + (r.playing ? lyLead() : 0);   // the line that will be current when this draw lands
-    f.lyric = lyrics.state === "found" ? lyLineAt(lyrics.lines, lp) : NO_LYRICS_TEXT;   // no lyrics: the message, all song long
-    if (lyrics.state === "found") { f.lyT = lyStartAt(lyrics.lines, lp); lyScheduleLine(lyrics.lines, lp, r.playing); }
-    f.lyricFound = lyrics.state === "found";
-    // the glow file of the same tempo as the equalizer file; on a blank line of found lyrics the gn_ file, whose frames also
-    // hold the double note pulsing opposite to the outline (one lit at a time, locked together inside the file)
-    f.glow = r.playing ? eqFile.replace("eq_", f.lyricFound && f.lyric.replace(/\s/g, "") === "" ? "gn_" : "gl_") : null;
-  }
   return f;
 }
 
-// ---------- Lyrics ----------
-// Hold Start turns lyrics mode on or off (off at every app start). With it on and timed lyrics found for the playing
-// track, the screen shows only the progress line and the current lyric line. While they load, or if there are none,
-// the normal screen stays up. Source: LRCLIB (lrclib.net), free, no key; owner approved. After the mode is switched on
-// it is sent the track title, the first artist and the duration, once per track id.
-// MEMORY: the bar's JS heap is small and LRCLIB answers carry a huge "lyricsfile" field after the lyrics. Never read a
-// whole answer (r.json() on 41 KB and a content-length cap both crashed the bar in the old Busify): lyGet streams the
-// body and cancels as soon as the whole "syncedLyrics" value has arrived (about 3 to 7 KB in).
-var lyricsDelayPct = 100;     // setting lyrics_delay_pct: lyric timing against the music; each percent under 100 shows a line LY_PCT_MS sooner, over 100 later
-var LY_PCT_MS = 50;
-var LYRICS_DELAY_MS = 1000;   // lookup this long after a track change or toggle, so it does not land with the Spotify and tempo requests
-var LY_CAP = 20000;           // give up after this many bytes buffered (0.3.113: lowered from 24000, OOM crash fix: see below)
-var LY_BOX_X = 1, LY_BOX_W = 70;   // inside the outline (columns 0 and 71)
-var LY_FIT_W = 70;            // a line up to this wide is centred and does not scroll; wider ones never reach columns 0 or 71 (the outline)
-var LY_CLIP_PX = 4;           // a line over the box by this much or less is NOT scrolled: it stays left-aligned and its last pixels are clipped (a scroll of 2 px and a tail that drops a letter would be worse)
-var lyShown = { ly1: "", ly2: "" };            // the text each lyric element showed last: a new text starts that line afresh
-var lyTail = { ly1: false, ly2: false };       // true once the line has scrolled far enough to show its end: it then stays there
-var lyTailTimers = { ly1: null, ly2: null };
-var LY_RATE = 1200;           // lyric scroll speed, pixels per minute (20 px/s)
-var NO_LYRICS_TEXT = "You'll have to guess the lyrics";
-var lyricsOn = false;
-var lyrics = { id: "", state: "", lines: [] };   // state: "" none yet, "loading", "found", "none"; phase while loading: "pull" (request running) or "load" (answer in, being read)
-var lyricsTimer = null;
-var NORMAL_IDS = ["title", "artist", "titlefade", "artistfade", "titlefadel", "artistfadel", "mode", "flag", "barmask", "bar", "barf"];
-var LYRIC_IDS = ["ly1", "ly2", "lyglow", "lynote"];
-
-var LYM = { "\u00a1": "!", "\u00bf": "?" };
-// ASCII only: accents folded (FOLD), inverted ! and ? to plain, curly quotes, dashes and the ellipsis as in FOLD,
-// every other non-ASCII character dropped.
-function lyAscii(s) {
-  if (/^[\x20-\x7e]*$/.test(s)) return s.replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
-  var out = "";
-  for (var i = 0; i < s.length; i++) {
-    var ch = s.charAt(i), code = s.charCodeAt(i);
-    if (code >= 0x20 && code <= 0x7e) out += ch;
-    else if (LYM[ch] !== undefined) out += LYM[ch];
-    else if (FOLD[ch] !== undefined) out += FOLD[ch];
-  }
-  return out.replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
-}
-
-// LRC text to [{ t (ms), text }] sorted by time. A line may carry several timestamps.
-// 0.3.120: no regular expressions per line. Measured on the real bar: the regex version took 1.5 to 2.6 s for 61 to 73
-// lines (the whole app and the bar's network stood still meanwhile: lyric draws 3 to 8 s late, "Inactivity timeout").
-function lyAsciiFast(s) {   // true when every character is printable ASCII, with no double, leading or trailing space
-  var n = s.length, prev = 32;
-  if (n === 0) return true;
-  if (s.charCodeAt(0) === 32 || s.charCodeAt(n - 1) === 32) return false;
-  for (var i = 0; i < n; i++) {
-    var c = s.charCodeAt(i);
-    if (c < 32 || c > 126 || (c === 32 && prev === 32)) return false;
-    prev = c;
-  }
-  return true;
-}
-// One LRC row ("[mm:ss.xx][mm:ss.xx]text") appended to out as { t, text } for each timestamp; returns false when a row
-// makes `out` unsorted. Rows without a timestamp ([ar:...] and the like) add nothing.
-function lyRow(ln, out) {
-  var pos = 0, times = [], n = ln.length, ok = true;
-  while (pos < n && ln.charCodeAt(pos) === 91) {   // "["
-    var e = ln.indexOf("]", pos);
-    if (e < 0) break;
-    var tag = ln.slice(pos + 1, e), c = tag.indexOf(":");
-    var mm = c > 0 ? parseInt(tag.slice(0, c), 10) : NaN;
-    if (isNaN(mm) || mm < 0) { times = []; break; }
-    var rest = tag.slice(c + 1), d = rest.indexOf("."), d2 = rest.indexOf(":");
-    if (d < 0 || (d2 >= 0 && d2 < d)) d = d2;
-    var ss = parseInt(d >= 0 ? rest.slice(0, d) : rest, 10);
-    if (isNaN(ss)) { times = []; break; }
-    var ms = 0;
-    if (d >= 0) { var fr = parseInt((rest.slice(d + 1) + "00").slice(0, 3), 10); ms = isNaN(fr) ? 0 : fr; }
-    times.push(mm * 60000 + ss * 1000 + ms);
-    pos = e + 1;
-  }
-  if (!times.length) return ok;
-  while (pos < n && (ln.charCodeAt(pos) === 32 || ln.charCodeAt(pos) === 9)) pos++;
-  var raw = ln.slice(pos), cr = String.fromCharCode(13);
-  if (raw.indexOf(cr) >= 0) raw = raw.split(cr).join("");
-  // Some LRCLIB entries are bilingual: "original^translation" on one line (seen for LATINA FOREVA). Keep the original.
-  var caret = raw.indexOf("^");
-  if (caret >= 0) raw = raw.slice(0, caret);
-  var text = lyAsciiFast(raw) ? raw : lyAscii(raw);
-  for (var k = 0; k < times.length; k++) {
-    if (out.length && out[out.length - 1].t > times[k]) ok = false;
-    out.push({ t: times[k], text: text });
-  }
-  return ok;
-}
-
-// Timing of the lyric lines (owner 2026-12-04: the first few lines were out of sync, later ones fine).
-// 1) lead: a draw takes some time to land on the bar (early in a song, with the lookups and animations, seconds), so the
-//    line chosen is the one that will be current when the draw lands: position + a share of the recent draw time.
-// 2) the next line change gets its own timer, so a line no longer waits for the next 1 s tick.
-var LY_LEAD_FRACTION = 0.6, LY_LEAD_MAX_MS = 1500, lyDrawLag = 150, lyLineTimer = null, lyLagLogged = 0;
-function lyLead() { return Math.round(Math.min(LY_LEAD_MAX_MS, lyDrawLag) * LY_LEAD_FRACTION); }
-function lyLineTimerClear() { if (lyLineTimer !== null) { clearTimeout(lyLineTimer); lyLineTimer = null; } }
-function lyStartAt(lines, pos) {   // start time of the line being sung at pos, -1 before the first line
-  var t = -1;
-  for (var i = 0; i < lines.length; i++) { if (lines[i].t > pos) break; t = lines[i].t; }
-  return t;
-}
-function lyScheduleLine(lines, pos, playing) {
-  if (!playing || stopped) return;
-  var next = -1;
-  for (var i = 0; i < lines.length; i++) if (lines[i].t > pos) { next = lines[i].t; break; }
-  if (next < 0) return;
-  var wait = next - pos;
-  if (wait > 10000) return;   // far away: the 1 s ticks come back here anyway
-  lyLineTimer = setTimeout(function () {
-    lyLineTimer = null;
-    if (!stopped && lastTrack && lastTrack.playing) draw(frameFor(lastTrack));
-  }, wait < 30 ? 30 : wait);
-}
-
-// The text of the line being sung at pos (ms): the last line that has started. "" before the first line.
-function lyLineAt(lines, pos) {
-  var text = "";
-  for (var i = 0; i < lines.length; i++) {
-    if (lines[i].t > pos) break;
-    text = lines[i].text;
-  }
-  return text;
-}
-
 // Widths in pixels of the characters 32..126 in the bar's small font (advance, including the 1 px gap after the
-// glyph), measured on the bar by drawing each character before a "|" and reading the screen. They give exact line
-// widths, for centring, for splitting and for the scroll timing.
-var LYW = "22464552334423234344444444234444555555555245465555554546444333446444443442342644443434464444245";
-function lyWidth(s) {
+// glyph), measured on the bar by drawing each character before a "|" and reading the screen. Used to place the flag
+// right after the artist name.
+var SMALLW = "22464552334423234344444444234444555555555245465555554546444333446444443442342644443434464444245";
+function smallWidth(s) {
   var w = 0;
   for (var i = 0; i < s.length; i++) {
     var c = s.charCodeAt(i) - 32;
-    w += c >= 0 && c < 95 ? LYW.charCodeAt(c) - 48 : 4;
+    w += c >= 0 && c < 95 ? SMALLW.charCodeAt(c) - 48 : 4;
   }
   return w > 0 ? w - 1 : 0;   // no gap after the last glyph
 }
-
-// The lyric text lives INSIDE the outline: x=1..70 (the outline is column 0 and 71), rows 1..14 (rows 0 and 15).
-// A line that fits LY_BOX_W is split in two only when it does not: at the space that makes the wider half the
-// narrowest (by pixels).
-function lySplit(text) {
-  if (lyWidth(text) <= LY_BOX_W) return [text];
-  var best = -1, bestW = 100000;
-  for (var i = 0; i < text.length; i++) {
-    if (text.charAt(i) !== " ") continue;
-    var m = Math.max(lyWidth(text.slice(0, i)), lyWidth(text.slice(i + 1)));
-    if (m < bestW) { bestW = m; best = i; }
-  }
-  if (best < 0) return [text];
-  return [text.slice(0, best), text.slice(best + 1)];
-}
-
-// The glow: a green outline around the whole display, pulsing at the song's tempo, in place of the progress line
-// (tools/glowgen.js, one looping file per tempo like the equalizer's, uploaded after every install). A full-screen
-// animation with an opaque black inside, under the lyric text (z 1 against the text's 2). Not drawn while paused.
-// A double musical note (beamed eighth notes, 10x9, white) in the middle while the lyrics are flashing the outline but
-// there is no line to show (an instrumental gap). The bar's fonts have no such glyph, so it is a bitmap; always part of
-// the lyrics frame (fully transparent when not wanted: the draw cache cannot remove an element).
-var NOTE_ROWS = ["..########", "..########", "..#......#", "..#......#", "..#......#", "..#......#", "###....###", "###....###", ".#......#."];
-var NOTE_BLANK = ["..........", "..........", "..........", "..........", "..........", "..........", "..........", "..........", ".........."];
-function noteEl(show) {
-  var nl = String.fromCharCode(10);
-  var head = show ? ["! XPM2", "10 9 2 1", ". c none", "# c #FFFFFF"] : ["! XPM2", "10 9 1 1", ". c none"];
-  return { id: "lynote", type: "xpmbitmap", data: head.concat(show ? NOTE_ROWS : NOTE_BLANK).join(nl), x: 31, y: 3,
-           align: "top_left", opacity: 100, z_index: 2, display: "front" };
-}
-function glowEl(file) {
-  return { id: "lyglow", type: "animation", path: file, x: 0, y: 0, align: "top_left", display: "front",
-           timeout: 0, loop: true, await_previous_end: false, opacity: 100, z_index: 1 };
-}
-
-// A short sound when lyrics mode turns on or off (stock sounds of the bar, played at the bar's current volume): the
-// reminder sound for on, the volume blip for off, so the two can be told apart.
-function lyricsChime(on) {
-  fetch("http://localhost/api/audio/play", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ application_name: APP_ID, stock_path: on ? "shared/sounds/calendar_reminder_ends.snd" : "shared/sounds/volume_change.snd" })
-  }).then(function (res) {
-    note(LOG + "lyrics chime " + (on ? "on" : "off") + " HTTP " + res.status, res.status >= 400);
-    traceMark("lyrics", "chime");
-  }, report);
-}
-
-// One lyric line. A line that fits is centred: the bar centres a label that has no width on its x (measured: a "Hi"
-// at x=36 with align top_mid has its ink in columns 33..38, the middle of the display). A line that does not fit is
-// left-aligned in the box x=1, width 70 and, while playing, scrolls ONCE (repeat delay of an hour: a second pass would
-// put the two lines out of step) after `delay` ms.
-function lyTextEl(id, text, y, scroll, delay) {
-  if (lyShown[id] !== text) {   // a new line of text: forget the end-shown state of the old one
-    lyShown[id] = text; lyTail[id] = false;
-    if (lyTailTimers[id] !== null) { clearTimeout(lyTailTimers[id]); lyTailTimers[id] = null; }
-  }
-  var w = lyWidth(text);
-  var el = { id: id, type: "text", text: text === "" ? " " : text, font: "small", color: WHITE, y: y,
-             z_index: 2, display: "front" };
-  if (w <= LY_FIT_W) {
-    el.x = 36; el.align = "top_mid";
-  } else if (w - LY_BOX_W <= LY_CLIP_PX) {
-    el.x = LY_BOX_X; el.align = "top_left"; el.width = LY_BOX_W;
-  } else if (lyTail[id]) {
-    // Each line appears ONCE: the bar's own scroll would run the text off the left edge and snap it back to the
-    // start (the line shows twice). So the scroll is cut at the moment the end is showing: the line is redrawn
-    // static as its last words, right-aligned to the box, which is the same picture as the end of the scroll.
-    var tail = lyTailText(text);
-    el.text = tail; el.x = LY_BOX_X + LY_BOX_W - lyWidth(tail); el.align = "top_left";
-  } else {
-    el.x = LY_BOX_X; el.align = "top_left"; el.width = LY_BOX_W;
-    if (scroll) { el.scroll_rate = LY_RATE; el.scroll_start_delay = delay; el.scroll_repeat_delay = SCROLL_NEVER_MS; }
-  }
-  return el;
-}
-
-// The longest end of the text that fits the box (it starts at a whole character).
-function lyTailText(text) {
-  var i = 0;
-  while (i < text.length - 1 && lyWidth(text.slice(i)) > LY_BOX_W) i++;
-  while (i < text.length - 1 && text.charAt(i) === " ") i++;   // no leading space
-  return text.slice(i);
-}
-
-// After a draw that started a scroll: when the scroll has shown the end of the line (its start delay plus its travel,
-// width - box at LY_RATE), redraw the line static as its tail. Called for the elements a draw really sent.
-function lyTailAt(id, text, ms) {
-  if (lyTailTimers[id] !== null) clearTimeout(lyTailTimers[id]);
-  if (ms < 0) ms = 0;
-  lyTailTimers[id] = setTimeout(function () {
-    lyTailTimers[id] = null;
-    if (stopped || lyShown[id] !== text || !lastTrack) return;   // the line has changed meanwhile
-    lyTail[id] = true;
-    if (lyTailFireAt === 0) lyTailFireAt = Date.now();   // the swap's real lateness is measured from here, until its draw is answered
-    draw(frameFor(lastTrack));
-  }, ms);
-}
-// Measured on the bar (0.3.80): the scroll starts when the bar RECEIVES the draw, not when it is answered, and the end of
-// the text is exactly at the box edge (9.0 s for a 249 px line, as computed); a swap that comes late lets the text run
-// past its end and then snap back. So the time is counted from the moment the draw was SENT, and the swap is made
-// LY_TAIL_EARLY_MS early (it needs a request of its own): at worst the text hops forward a few pixels at the end.
-// 0.3.83: the fixed 150 ms was too little on the bar (the text overshot its end by 2 to 8 px, then snapped back: measured
-// with a 45 s screen recording). The swap now goes out early by the time the last swap really took, from the moment its
-// timer fired to its draw being answered (waiting for a draw in progress included), averaged with the earlier ones.
-var LY_TAIL_EARLY_MS = 150;   // only the first guess (LY_TAIL_LAG_START)
-var LY_TAIL_LAG_START = 400, LY_TAIL_LAG_MAX = 1500;
-var lyTailLag = LY_TAIL_LAG_START, lyTailFireAt = 0;
-function lySchedTails(els, sentAt) {
-  var used = sentAt ? Date.now() - sentAt : 0;
-  for (var i = 0; i < els.length; i++) {
-    var e = els[i];
-    if ((e.id === "ly1" || e.id === "ly2") && e.scroll_rate) {
-      note(LOG + "scroll sent " + e.id + " w=" + lyWidth(e.text) + " start=" + e.scroll_start_delay + " \"" + e.text.slice(0, 22) + "\"");
-      lyTailAt(e.id, e.text, e.scroll_start_delay + Math.round((lyWidth(e.text) - LY_BOX_W) / (LY_RATE / 60) * 1000) - used - Math.round(lyTailLag * 0.9));
-    }
-  }
-}
-function lyResetTails() {
-  lyShown.ly1 = ""; lyShown.ly2 = ""; lyTail.ly1 = false; lyTail.ly2 = false;
-  for (var id in lyTailTimers) if (lyTailTimers[id] !== null) { clearTimeout(lyTailTimers[id]); lyTailTimers[id] = null; }
-}
-
-// Two lines (y=0 and y=7: capitals on rows 2..6 and 9..13) or one (y=3). Both elements are always present (an empty one
-// is a space), because the draw cache cannot remove an element. The second line starts scrolling when the first line
-// shows the END of itself (it has moved by its width minus the box), not when it has gone completely; if the first
-// line fits, the second starts at once.
-function lyEls(text, scroll) {
-  var parts = lySplit(text);
-  if (parts.length === 1) return [lyTextEl("ly1", parts[0], 3, scroll, 0), lyTextEl("ly2", "", ARTIST_Y, false, 0)];
-  var w1 = lyWidth(parts[0]);
-  var d2 = w1 - LY_BOX_W > LY_CLIP_PX ? Math.round((w1 - LY_BOX_W) / (LY_RATE / 60) * 1000) : 0;
-  return [lyTextEl("ly1", parts[0], 0, scroll, 0), lyTextEl("ly2", parts[1], ARTIST_Y, scroll, d2)];
-}
-
 // The bytes arrive as chunks of a Uint8Array. They are kept as a "byte string" (one character per byte) and decoded
 // by hand: this runtime may have no TextDecoder.
-function lyU8(s) {
-  if (!/[\x80-\xff]/.test(s)) return s;   // pure ASCII (most lyrics): no copy (0.3.119: the char-by-char copy of a 6 KB string was a big transient allocation)
+function u8str(s) {
+  if (!/[\x80-\xff]/.test(s)) return s;   // pure ASCII: no copy
   var out = "", i = 0, n = s.length;
   while (i < n) {
     var c = s.charCodeAt(i++), extra, cp;
@@ -1263,269 +922,8 @@ function bytesStr(u) {
   }
   return out;
 }
-
-
-// GET url and resolve to the parsed lines [{ t, text }] (possibly none), or null for no synced lyrics. 0.3.125: the answer
-// is read AS IT ARRIVES: nothing before "syncedLyrics" is kept, and the value is cut into rows at every JSON "\n" and parsed
-// at once, so the 6 KB lyrics never sit in memory as one string (the old way held the buffer, a slice of it, a decoded copy and
-// the JSON.parse result together: about 25 KB at the moment the bar ran out of memory). The request is cancelled as soon as the
-// closing quote of the value has been read.
-function lyGet(url, abortBox) {
-  return fetch(url).then(function (res) {
-    if (res.status === 404) { note(LOG + "lyrics HTTP 404"); return null; }
-    if (!res.ok) throw new Error("lyrics HTTP " + res.status);
-    if (!res.body || typeof res.body.getReader !== "function") throw new Error("lyrics: the body cannot be streamed");
-    var rd = res.body.getReader(), buf = "", n = 0, inVal = false, lines = [], sorted = true, key = '"syncedLyrics"', BSN = String.fromCharCode(92, 110);
-    var done = function (v) {
-      try { rd.cancel(); } catch (e) {}
-      note(LOG + "lyrics read " + n + " bytes, " + (v === null ? "no synced lyrics" : "found"));
-      if (v !== null && lyrics.state === "loading" && lyricsOn) { lyrics.phase = "load"; introCheck(); }   // answer in: from here the screen says LOADING
-      return v;
-    };
-    var finish = function () { if (!sorted) lines.sort(function (a, b) { return a.t - b.t; }); return lines; };
-    var rowIn = function (seg) {   // one JSON-escaped row of the value
-      seg = lyU8(seg);
-      if (seg.indexOf("\\") >= 0) { try { seg = JSON.parse('"' + seg + '"'); } catch (e) { return; } }
-      if (!lyRow(seg, lines)) sorted = false;
-    };
-    // Rows complete in buf; true when the closing quote of the value was reached.
-    var eat = function () {
-      var p = 0;
-      for (;;) {
-        var nl = buf.indexOf(BSN, p), q = buf.indexOf('"', p);
-        while (q >= 0 && q > 0 && buf.charCodeAt(q - 1) === 92) q = buf.indexOf('"', q + 1);   // an escaped quote inside a lyric
-        if (nl >= 0 && (q < 0 || nl < q)) { rowIn(buf.slice(p, nl)); p = nl + 2; continue; }
-        if (q >= 0) { rowIn(buf.slice(p, q)); buf = ""; return true; }
-        break;
-      }
-      buf = p > 0 ? buf.slice(p) : buf;
-      return false;
-    };
-    var step = function () {
-      if (abortBox && abortBox.stop) return done(null);
-      return rd.read().then(function (r) {
-        if (abortBox && abortBox.stop) return done(null);
-        if (r.done) return done(inVal ? finish() : null);
-        buf += bytesStr(r.value);
-        n += r.value.length;
-        if (!inVal) {
-          var ka = buf.indexOf(key);
-          if (ka < 0) { if (buf.length > key.length) buf = buf.slice(-key.length); }
-          else {
-            var j = ka + key.length;
-            while (j < buf.length && (buf.charAt(j) === " " || buf.charAt(j) === ":")) j++;
-            if (j >= buf.length) buf = buf.slice(ka);              // the value starts in the next chunk
-            else if (buf.charAt(j) !== '"') return done(null);    // "syncedLyrics": null
-            else { buf = buf.slice(j + 1); inVal = true; }
-          }
-        }
-        if (inVal && eat()) return done(finish());
-        if (n > LY_CAP) return done(inVal && lines.length ? finish() : null);   // too long: what was read so far (the first part of the song) is kept
-        return step();
-      });
-    };
-    return step();
-  });
-}
-
-function lyFetch(title, artist, dur, abortBox) {
-  if (lyrics.state === "loading" && lyrics.phase !== "pull") { lyrics.phase = "pull"; if (lyricsOn) introCheck(); }   // a second request (cut title) is a new pull
-  return lyGet("https://lrclib.net/api/get?track_name=" + encodeURIComponent(title) + "&artist_name=" +
-               encodeURIComponent(artist) + "&duration=" + dur, abortBox);
-}
-
-// Raw LRC text (or null) for a title, first artist and duration in s: as it is, then once more with the title cut at
-// the first ( [ or -. abortBox (optional, {stop:false}): set .stop = true from outside to cancel either request at once.
-function lyLookup(title, artist, dur, abortBox) {
-  return lyFetch(title, artist, dur, abortBox).then(function (raw) {
-    if (raw !== null || (abortBox && abortBox.stop)) return raw;
-    var cut = title.replace(/\s*[(\[\-].*$/, "");
-    return cut && cut !== title ? lyFetch(cut, artist, dur, abortBox) : null;
-  });
-}
-
-// Look the lyrics of track r up.
-var LY_RETRY_MS = [4000, 10000];   // a failed lookup (network error, timeout, HTTP 5xx) is tried again after these waits; it is NOT "no lyrics"
-function lyricsLoad(r, attempt) {
-  var id = r.id, title = r.title, dur = Math.round(r.durationMs / 1000);
-  attempt = attempt || 0;
-  if (lyrics.abort) lyrics.abort.stop = true;   // 0.3.113: a fetch for the song we are leaving is cancelled at once, not left running
-  var abortBox = { stop: false };
-  lyrics = { id: id, state: "loading", phase: "pull", lines: [], abort: abortBox };
-  lyLookup(title, r.firstArtist, dur, abortBox).then(function (raw) {
-    if (stopped || lyrics.id !== id) return;
-    var lines = raw || [];
-    lyrics.lines = lines;
-    lyrics.state = lines.length ? "found" : "none";
-    note(LOG + (lines.length ? "lyrics " + lines.length + " lines for \"" + ascii(title) + "\"" : "lyrics none for \"" + ascii(title) + "\""));
-    if (lyricsOn && lastTrack && lastTrack.id === id) draw(frameFor(lastTrack));
-    introCheck();
-  }, function (err) {
-    report(err);
-    if (stopped || lyrics.id !== id) return;
-    if (attempt < LY_RETRY_MS.length) {   // a failure is not "no lyrics": keep loading and ask again
-      note(LOG + "lyrics lookup failed for \"" + ascii(title) + "\", again in " + LY_RETRY_MS[attempt] + " ms");
-      lyrics.phase = "pull";
-      setTimeout(function () { if (!stopped && lyricsOn && lastTrack && lastTrack.id === id && lyrics.id === id && lyrics.state === "loading") lyricsLoad(lastTrack, attempt + 1); }, LY_RETRY_MS[attempt]);
-      return;
-    }
-    lyrics.state = "error"; note(LOG + "lyrics lookup gave up for \"" + ascii(title) + "\" (the normal screen stays, not the no-lyrics message)");   // never claim "no lyrics" for a failed lookup
-    if (lyricsOn && lastTrack && lastTrack.id === id) draw(frameFor(lastTrack));
-    introCheck();
-  });
-}
-
-// Once per track id, LYRICS_DELAY_MS after a track change or a toggle; skipped if the track changed meanwhile.
-function lyricsSchedule(r) {
-  if (lyricsTimer !== null) { clearTimeout(lyricsTimer); lyricsTimer = null; }
-  if (stopped || !lyricsOn || !r || !r.id || !r.isTrack) return;
-  if (lyrics.id === r.id && lyrics.state !== "") return;   // loading, found or none: not again
-  var wanted = r.id;
-  var waited = 0;
-  var go = function () {
-    lyricsTimer = null;
-    if (stopped || !lyricsOn || !lastTrack || lastTrack.id !== wanted) return;
-    if ((introWait || introPending > 0) && waited < 12000) {   // the launch animation is about to be sent or is being sent: not together with the lookup
-      waited += 300;
-      lyricsTimer = setTimeout(go, 300);
-      return;
-    }
-    lyricsLoad(lastTrack);
-  };
-  lyricsTimer = setTimeout(go, LYRICS_DELAY_MS);
-}
-
-// The launch animation (tools/introgen.js), two files, both 72x16 with opaque frames, drawn over EVERYTHING when lyrics
-// mode turns on (with the chime) and again whenever the song changes while it is on:
-//   ly_fill.anim  (3.9 s, element lyfill, z 10) the bars melt and the liquid fills the screen; it holds its last frame
-//                 (a full screen of liquid) until the burst
-//   ly_pull.anim  (1.5 s loop, element lypull, z 11) "PULLING LYRICS" while the request to LRCLIB runs, then ly_load.anim as below once the answer is in
-//   ly_load.anim  (0.7 s loop, element lyload, z 11) "LOADING LYRICS" flashing white on the full green screen; drawn
-//                 after the fill only if the lyrics are not ready yet
-//   ly_burst.anim (1.6 s, element lyburst, z 12) the middle explodes and the liquid ends as the outline. It starts only
-//                 when the fill is done AND the lyrics are ready (found, none, or nothing to look up), so the screen is
-//                 never left on an empty outline while they load.
-// After the burst the lyric layout is drawn first, then both elements are deleted.
-var INTRO_FILL_MS = 3900, INTRO_BURST_MS = 1933, INTRO_TAIL_MS = 150;
-var INTRO_SONG_DELAY_MS = 3000, introDelayTimer = null;
-var introOn = false, introWait = false, introTimers = [], introFillDone = false, introBurst = false, introLoading = "";   // introLoading: which text is on the bar: "" none, "pull" (lypull) or "load" (lyload)
-var introDrawn = {};   // ids of intro elements currently on the bar: DELETE with an id that does not exist is refused whole (HTTP 400)
-function introEl(id, path, z, loop) {
-  return { id: id, type: "animation", path: "animations/" + path, x: 0, y: 0, align: "top_left", display: "front",
-           loop: loop === true, await_previous_end: false, opacity: 100, z_index: z };
-}
-// Every intro request (draw or delete) runs through ONE chain, strictly one after another, and what a delete removes is
-// worked out when it RUNS, from the books at that moment. Found 2026-12-04 (owner spammed buttons, the bar was slow, the
-// screen stayed full green): a delete that was still waiting for its answer later wiped the book entry of a fill that a
-// new intro had drawn meanwhile, so every later clear skipped it and the fill stayed on the bar forever.
-var introChain = Promise.resolve(), introGen = 0;   // introGen: bumped by introStop/introStart; a queued draw of an older generation is dropped
-var introPending = 0;   // intro requests queued or running; the lyrics lookup waits until they are answered (the 191 KB fill draw and the lookup together overload the bar: the first lookup failed almost every time)
-function introRun(fn) {
-  introPending++;
-  var p = introChain.then(fn).then(function (v) { introPending--; return v; }, function (e) { introPending--; throw e; });
-  introChain = p.then(null, report);
-  return introChain;
-}
-function introSend(el) {
-  var gen = introGen;
-  introRun(function () {
-    if (gen !== introGen) { note(LOG + "intro: dropped queued " + el.id); return null; }
-    introDrawn[el.id] = true;
-    note(LOG + "intro: draw " + el.id);
-    return fetch("http://localhost/api/display/draw", {
-      method: "POST", body: JSON.stringify({ application_name: APP_ID, priority: 50, elements: [el] })
-    }).then(function (res) {
-      if (!res.ok) { delete introDrawn[el.id]; report(new Error("lyrics intro " + el.id + " HTTP " + res.status)); }
-      else if (el.id === "lyfill") traceMark("lyrics", "fill");
-      else if (el.id === "lyburst") traceMark("lyrics", "burst");
-    });
-  });
-}
-function introClear(ids) {
-  return introRun(function () {
-    var all = ids || ["lyfill", "lypull", "lyload", "lyburst", "lyoff"], list = [];
-    for (var i = 0; i < all.length; i++) if (introDrawn[all[i]]) list.push(all[i]);
-    if (!list.length) return null;
-    note(LOG + "intro: clear " + list.join(","));
-    // One DELETE per id: a DELETE with an id that is not on the bar is refused WHOLE (HTTP 400, nothing removed). That
-    // happens when a draw request timed out on a busy bar and never landed while the books say it did; with one id per
-    // request the others still go. A 400 for one id means it is not there, which is what we want anyway.
-    var k = 0;
-    var next = function () {
-      if (k >= list.length) return null;
-      var id = list[k++];
-      return fetch("http://localhost/api/display/draw", {
-        method: "DELETE", body: JSON.stringify({ application_name: APP_ID, element_ids: [id] })
-      }).then(function (res) {
-        if (res.ok || res.status === 400) delete introDrawn[id];
-        else report(new Error("lyrics intro clear HTTP " + res.status));
-      }, report).then(next);
-    };
-    return next();
-  });
-}
-function introLater(fn, ms) {   // a timer that removes itself from introTimers when it fires (clearing a fired timer makes the emulator log "Interval ... not found")
-  var t = setTimeout(function () {
-    for (var i = 0; i < introTimers.length; i++) if (introTimers[i] === t) { introTimers.splice(i, 1); break; }
-    fn();
-  }, ms);
-  introTimers.push(t);
-}
-function introTimersClear() {
-  for (var i = 0; i < introTimers.length; i++) clearTimeout(introTimers[i]);
-  introTimers = [];
-}
-function introStop() {
-  introGen++;
-  if (introDelayTimer !== null) { clearTimeout(introDelayTimer); introDelayTimer = null; }
-  introTimersClear();
-  introClear();
-  introWait = false;
-  introOn = false; introFillDone = false; introBurst = false; introLoading = "";
-}
-function introStart() {
-  if (stopped) return;
-  introTimersClear();
-  introGen++;
-  var burstUp = introBurst || introLoading || introDrawn.lyoff === true;
-  introWait = false;
-  introOn = true; introFillDone = false; introBurst = false; introLoading = "";
-  if (burstUp) introClear(["lypull", "lyload", "lyburst", "lyoff"]).then(function () { if (introOn) introSend(introEl("lyfill", "ly_fill.anim", 10)); });
-  else introSend(introEl("lyfill", "ly_fill.anim", 10));
-  introLater(function () { introFillDone = true; introCheck(); }, INTRO_FILL_MS + INTRO_TAIL_MS);
-}
-// Turning lyrics OFF (0.3.117): ly_off.anim (the burst backwards, then the liquid drains away) plays over the normal
-// screen, which is drawn first underneath; the element is deleted when the file is over.
-var INTRO_OFF_MS = 2417;
-function introOff() {
-  introSend(introEl("lyoff", "ly_off.anim", 12));
-  introLater(function () { introClear(["lyoff"]); }, INTRO_OFF_MS + 400);
-}
-function introCheck() {
-  if (!introOn || introBurst || !introFillDone || stopped) return;
-  var pending = lastTrack && lastTrack.isTrack && lyrics.id === lastTrack.id ? lyrics.state === "loading" || lyrics.state === "" : !!(lastTrack && lastTrack.isTrack);   // "error" and "none" are answers: no more waiting
-  if (pending) {
-    // PULLING LYRICS while the request to LRCLIB runs, LOADING LYRICS once the answer is in and is being read into lines
-    var want = lyrics.id === lastTrack.id && lyrics.state === "loading" && lyrics.phase === "load" ? "load" : "pull";
-    if (introLoading !== want) {
-      var old = introLoading;
-      introLoading = want;
-      if (old) introClear([old === "pull" ? "lypull" : "lyload"]);
-      introSend(want === "pull" ? introEl("lypull", "ly_pull.anim", 11, true) : introEl("lyload", "ly_load.anim", 11, true));
-    }
-    return;
-  }
-  introBurst = true;
-  introSend(introEl("lyburst", "ly_burst.anim", 12));
-  introLater(function () {
-    introOn = false;
-    if (lastTrack) draw(frameFor(lastTrack));
-    introLater(function () { introClear(); }, INTRO_TAIL_MS * 2);
-  }, INTRO_BURST_MS + INTRO_TAIL_MS);
-}
-
 // ---- Reading the queue (the next song, for the skip guess) ----
-var LY_QUEUE_CAP = 90000, LY_QUEUE_KEEP = 14000, tempoBusy = false;
+var QUEUE_CAP = 90000, QUEUE_KEEP = 14000, tempoBusy = false;
 
 // A JSON string value after `key` in the byte string `buf` (from `from`): { v, end } , or undefined when it is not
 // complete yet, or null when there is no string there.
@@ -1541,7 +939,7 @@ function qStr(buf, key, from) {
   while (i < n) {
     var c = buf.charCodeAt(i);
     if (c === 92) i += 2;
-    else if (c === 34) return { v: JSON.parse(lyU8(buf.slice(start, i + 1))), end: i + 1 };
+    else if (c === 34) return { v: JSON.parse(u8str(buf.slice(start, i + 1))), end: i + 1 };
     else i++;
   }
   return undefined;
@@ -1590,8 +988,8 @@ function qNext() {
     if (!res.ok) throw new Error("queue HTTP " + res.status);
     if (!res.body || typeof res.body.getReader !== "function") throw new Error("queue: the body cannot be streamed");
     // The answer starts with the whole current song (several KB) and only then the queue. Nothing is kept before the
-    // word "queue" (a few characters of tail, so a split word is still found), and after it at most LY_QUEUE_KEEP
-    // characters: the bar's memory is small. The stream itself may be longer (LY_QUEUE_CAP bytes) and is then cancelled.
+    // word "queue" (a few characters of tail, so a split word is still found), and after it at most QUEUE_KEEP
+    // characters: the bar's memory is small. The stream itself may be longer (QUEUE_CAP bytes) and is then cancelled.
     var rd = res.body.getReader(), buf = "", n = 0, seen = false;
     var done = function (v, why) {
       try { rd.cancel(); } catch (e) {}
@@ -1612,33 +1010,14 @@ function qNext() {
         if (seen) {
           var v = qItems(buf, false, QN_ITEMS);
           if (v !== undefined) return done(v.length ? v : null, "first item not usable");
-          if (buf.length > LY_QUEUE_KEEP) { var pl = qItems(buf, true, QN_ITEMS); return done(pl.length ? pl : null, "first item not complete in " + buf.length + " chars"); }
+          if (buf.length > QUEUE_KEEP) { var pl = qItems(buf, true, QN_ITEMS); return done(pl.length ? pl : null, "first item not complete in " + buf.length + " chars"); }
         }
-        if (n > LY_QUEUE_CAP) return done(null, "no queue in " + n + " bytes");
+        if (n > QUEUE_CAP) return done(null, "no queue in " + n + " bytes");
         return step();
       });
     };
     return step();
   });
-}
-
-function toggleLyrics() {
-  if (!cfg || !cfg.clientId || !cfg.refreshToken) return;
-  lyricsOn = !lyricsOn;
-  note(LOG + "lyrics " + (lyricsOn ? "on" : "off"));
-  lyResetTails();
-  lyricsChime(lyricsOn);
-  if (lyricsOn) {
-    if (skipAnimTimer !== null) clearSkipAnim();   // an animation element would stay over the lyrics
-    introStart();
-    lyricsSchedule(lastTrack);
-  } else {
-    var wasShowing = introOn || lyrics.state === "found" || lyrics.state === "none";
-    introStop();
-    if (lyricsTimer !== null) { clearTimeout(lyricsTimer); lyricsTimer = null; }
-  }
-  if (lastTrack) draw(frameFor(lastTrack));
-  if (!lyricsOn && wasShowing) introOff();
 }
 
 // ---------- Poll loop ----------
@@ -1707,9 +1086,9 @@ function runPoll() {
       if (!stale) { note(LOG + "skip guess " + (r.id === skipHold.id ? "confirmed" : "corrected") + " by the poll after " + (Date.now() - skipHold.t0) + " ms"); skipHold = null; }
       else { outcome = "stale"; next = 700; extra = " ignored (still the old song after a skip guess)"; return; }
     }
-    // A poll that took long (the bar's network is blocked while a lyrics lookup runs: one poll took 29 s on the real bar
-    // 2026-12-04) carries a position from the START of its wait, so anchoring it at the arrival put the song's clock that
-    // far behind until the next poll, and the first lyric lines came out late. Such a poll keeps our own position.
+    // A poll that took long (the bar's network can be blocked for a while: one poll took 29 s on the real bar) carries a
+    // position from the START of its wait, so anchoring it at the arrival would put the song's clock that far behind
+    // until the next poll. Such a poll keeps our own position.
     var tookMs = Date.now() - t0;
     if (tookMs > POLL_SLOW_MS && lastTrack && lastTrack.id === r.id && lastTrack.playing && r.playing) {
       extra += " slow, kept our position (it said " + r.progressMs + ")";
@@ -1759,22 +1138,18 @@ function tick() {
 }
 
 // ---------- Status LED ----------
-// The LED on the bar's edge pulses at the song's tempo, in step with the visualizer on screen. Method taken from the
+// The LED on the bar's edge pulses slowly while a song plays. Method taken from the
 // "Claude Code" BUSY Bar app (Downloads/BusyClaude): the only LED control in the API is `led_notification_color`
 // (#RRGGBBAA) on /api/display/draw, there is no brightness field, so the brightness goes INTO the colour (RGB scaled)
 // and the colour is sent again every LED_STEP_MS; the rounding error of each channel is carried to the next step
 // (dithering) so 8-bit steps do not show. Each update is one small draw of an invisible 1x1 rectangle (`ledtick`;
 // a draw needs at least one element), never the screen's own elements (redrawing those restarts their animations).
-// Rhythm: one swing per beat, the same cosine as the outline (tools/glowgen.js: dim at the start of the beat, brightest
-// half a beat later), counted from when the equalizer / glow file was last drawn (the bar starts it on receiving the
-// draw), beat = 600000 / label ms from the file name (eq_1198 = 119.8 BPM). The bar's loop and this clock drift apart
-// by whatever the draw's delay was (about 50 to 300 ms), so the match is by tempo and start, not exact.
-var LED_START_LAG_MS = 50;           // the bar starts the animation about this long after the draw is sent
+// Rhythm: one slow swing every LED_FADE_MS (see ledColorAt), not tied to the tempo.
 var LED_STEP_MS = 15;               // like BusyClaude: look again 15 ms after the last request was answered (one request at a time)
 var LED_FADE_MS = 4500;             // one pulse, like BusyClaude while Claude is thinking
 var LED_PAUSE_MS = 600;            // no LED request this long after a button or wheel input (the screen draw goes first)
 var ledEnabled = true, ledTimer = null, ledBusy = false, ledLit = false, ledColor = "", ledQuietUntil = 0;
-var ledBeatMs = 0, ledT0 = 0, ledSent = "", ledDrawLag = 250, ledRtt = 150;
+var ledSent = "", ledDrawLag = 250, ledRtt = 150;
 // The colour that should be on the LED when a request sent NOW lands (lag ms from now), "" when the LED has no job. Every
 // screen draw carries it too (the LED keeps what the last request set); it was the colour of the moment the draw was
 // SENT, which landed a draw-time later and overwrote the right state (the flashes at random times, owner 2026-12-04).
@@ -1784,7 +1159,7 @@ function ledNow(lag) {
   return ledSent;
 }
 function ledPause() { ledQuietUntil = Date.now() + LED_PAUSE_MS; }
-function ledWanted() { return ledEnabled && !stopped && !!(lastTrack && lastTrack.isTrack && lastTrack.playing); }   // also while the launch animation covers the screen
+function ledWanted() { return ledEnabled && !stopped && !!(lastTrack && lastTrack.isTrack && lastTrack.playing); }  
 // The LED pulses while a song plays, exactly like BusyClaude does while Claude is thinking, but green: a sine of period
 // LED_FADE_MS, brightness k = 0.004 + 0.996 * u^2.4, the brightness goes INTO the colour (the API has no brightness field),
 // and the rounding error of the channel is carried to the next colour (error diffusion), so the steps are smaller than 1/255.
@@ -1824,8 +1199,7 @@ function ledStep() {
 
 function stop() {
   stopped = true;
-  lyLineTimerClear();
-  if (ledTimer !== null) { clearTimeout(ledTimer); ledTimer = null; }
+    if (ledTimer !== null) { clearTimeout(ledTimer); ledTimer = null; }
   if (ledLit) {   // switch the LED off and remove the invisible element
     fetch("http://localhost/api/display/draw", { method: "POST", body: JSON.stringify({ application_name: APP_ID, priority: 50, led_notification_color: "#000000FF", elements: [ledTickEl()] }) }).then(function () {
       return fetch("http://localhost/api/display/draw", { method: "DELETE", body: JSON.stringify({ application_name: APP_ID, element_ids: ["ledtick"] }) });
@@ -1835,8 +1209,6 @@ function stop() {
   if (tickTimer !== null) { clearInterval(tickTimer); tickTimer = null; }
   if (idleTimer !== null) { clearInterval(idleTimer); idleTimer = null; }
   if (tempoTimer !== null) { clearTimeout(tempoTimer); tempoTimer = null; }
-  if (lyricsTimer !== null) { clearTimeout(lyricsTimer); lyricsTimer = null; }
-  lyResetTails();
   clearEndPoll();
   stopVolumeRefresh();
   if (skipAnimTimer !== null) { clearTimeout(skipAnimTimer); skipAnimTimer = null; }
@@ -1860,7 +1232,7 @@ var skipChain = Promise.resolve(), queuedSkips = 0;
 // it on its own. It is sent apart from the frame cache, so a failure only logs and never blocks the screen. Drawing
 // the same id again restarts it; it is drawn once per scroll, and the element is removed shortly after the last click.
 function playSkipAnim(dir, drew) {
-  if (stopped || (layoutNow === "lyrics" && !lySkipHold)) return;   // the lyrics layout has no mode icon to animate
+  if (stopped) return;
   var el = { id: "skipanim", type: "animation", path: dir > 0 ? "animations/skip_fwd.anim" : "animations/skip_back.anim", x: SKIP_ANIM_X, y: ICON_Y,
              align: "top_left", display: "front", loop: false, await_previous_end: false, opacity: 100, z_index: 6 };
   if (lastTrack) {   // ride along with the screen draw, so the animation and the new title appear in the same moment
@@ -2026,18 +1398,7 @@ function onWheel(delta) {
   lastSkipStartAt = now; lastSkipDir = dir;
   traceBegin("wheel");
   ledPause();
-  if (lyricsOn) {   // lyrics mode: the lyric lines and any launch animation go at once, the normal view shows with the new song
-    lySkipHold = true;
-    if (lySkipHoldTimer !== null) clearTimeout(lySkipHoldTimer);
-    lySkipHoldTimer = setTimeout(function () {   // the skip did not bring a new song (nothing playing, a restart): lyrics come back
-      lySkipHoldTimer = null;
-      lySkipHold = false;
-      if (lyricsOn && lastTrack && !introOn && !introWait) draw(frameFor(lastTrack));
-    }, 6000);
-    if (introOn || introWait || introDelayTimer !== null) introStop();
-  }
   var drew = skipGuess(dir);                      // the text of the song that is coming, without waiting for a poll
-  if (lyricsOn && !drew && lastTrack) { draw(frameFor(lastTrack)); drew = true; }   // no guess: still switch to the normal view now
   if (skipAnimTimer === null || skipAnimDir !== dir) playSkipAnim(dir, drew);   // the animation (same request as the text), unless this direction is already playing
   queueSkip(dir);                                 // and one skip, right away
 }
@@ -2131,21 +1492,6 @@ function idleCheck() {
   if (now - idleSince >= AUTO_OFF_MS) { idleSince = now; powerOff("no music for " + Math.round(AUTO_OFF_MS / 60000) + " min"); }
 }
 
-// Debug mode (setting debug_mode, read once at start): the HTTP API can only send a quick tap, never a hold, so with
-// it on, DEBUG_PRESS_COUNT short presses of Start within DEBUG_PRESS_WINDOW_MS do what holding Start does (lyrics on or
-// off). Every press still toggles play/pause, the last one too, so an even count ends in the state it began in.
-var DEBUG_PRESS_COUNT = 4, DEBUG_PRESS_WINDOW_MS = 10000;
-var debugMode = false;
-var startPresses = [];
-function debugStartCombo() {
-  var now = Date.now();
-  startPresses.push(now);
-  while (startPresses.length && now - startPresses[0] > DEBUG_PRESS_WINDOW_MS) startPresses.shift();
-  if (startPresses.length < DEBUG_PRESS_COUNT) return false;
-  startPresses = [];
-  return true;
-}
-
 function main() {
   unbindInput = listen("input", function (event) {
     if (stopped) return;
@@ -2157,10 +1503,8 @@ function main() {
     if (event.key === "start" && event.action === "short") {
       traceBegin("start");
       togglePlay();
-      if (debugMode && debugStartCombo()) { note(LOG + "debug: " + DEBUG_PRESS_COUNT + " Start presses, lyrics toggle"); toggleLyrics(); }
       return;
     }
-    if (event.key === "start" && event.action === "long") { traceBegin("lyrics"); toggleLyrics(); return; }   // hold Start: lyrics on or off
     if (event.key === "ok" && event.action === "short" && cfg && cfg.clientId && cfg.refreshToken) { traceBegin("mode"); toggleWheelMode(); }
   });
 
@@ -2172,11 +1516,6 @@ function main() {
     var dz = cfg.barDelay;
     if (dz !== "" && !isNaN(Number(dz)) && isFinite(Number(dz)) && Number(dz) >= -500 && Number(dz) <= 1000) barDelayMs = Number(dz);
     note(LOG + "bar delay " + barDelayMs + "ms");
-    var ld = cfg.lyricsDelay;
-    if (ld !== "" && !isNaN(Number(ld)) && isFinite(Number(ld)) && Number(ld) >= 0 && Number(ld) <= 500) lyricsDelayPct = Number(ld);
-    note(LOG + "lyrics delay " + lyricsDelayPct + "%");
-    debugMode = cfg.debug === true;
-    note(LOG + "remote control mode " + (debugMode ? "on" : "off"));
     ledEnabled = cfg.led !== false;
     note(LOG + "timed leds " + (ledEnabled ? "on" : "off"));
     if (ledEnabled) ledTimer = setTimeout(ledStep, LED_STEP_MS);

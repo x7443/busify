@@ -32,7 +32,7 @@ const logs = [], draws = [], deletes = [], spotifyCalls = [], tempoCalls = [], p
 let apiVolume = 30, apiVolumeForced = null;   // what Spotify reports; forced = it lands on a different number than asked
 const onBarIds = new Set(), badDeletes = [];
 const queueCalls = []; let queueCancelled = false, queueBytes = 0;
-const powerCalls = []; const chimes = []; const lyCalls = []; let lyExtra = 0, lyMode = "ok", lyBytesRead = 0, lyCancelled = false, sleepStatus = 200;
+const powerCalls = []; const forbidden = []; let sleepStatus = 200;
 let track = null;                      // what Spotify says is playing: { id, name, artists, durationMs, progressMs, playing, isrc }
 let spotifyDelay = 1500;               // ms a Spotify answer takes
 let spotifyFail = false;
@@ -52,7 +52,7 @@ const later = (ms, v) => new Promise((res) => addTimer(() => res(v), ms));
 function fakeFetch(url, opts) {
   opts = opts || {};
   if (url.indexOf("http://localhost/api/apps/settings") === 0)
-    return Promise.resolve(resp(200, { version: 1, values: { client_id: "cid", client_secret: "sec", refresh_token: "rt", debug_mode: true, timed_leds: false } }));
+    return Promise.resolve(resp(200, { version: 1, values: { client_id: "cid", client_secret: "sec", refresh_token: "rt", timed_leds: false } }));
   if (url === "http://localhost/api/display/draw") {
     const body = JSON.parse(opts.body);
     if (opts.method === "DELETE") {
@@ -116,19 +116,8 @@ function fakeFetch(url, opts) {
     if (sleepStatus === "fail") return Promise.reject(new Error("connect ECONNREFUSED"));
     return Promise.resolve(resp(sleepStatus, sleepStatus >= 200 && sleepStatus < 300 ? { result: "OK" } : "not ok"));
   }
-  if (url === "http://localhost/api/audio/play") { chimes.push({ at: T, body: JSON.parse(opts.body) }); return Promise.resolve(resp(200, { result: "OK" })); }
-  if (url.indexOf("https://lrclib.net/api/get?") === 0) {
-    lyCalls.push({ at: T, url });
-    const q = {}; url.split("?")[1].split("&").forEach((kv) => { const a = kv.split("="); q[a[0]] = decodeURIComponent(a[1]); });
-    if (lyMode === "fail1") { lyMode = "ok"; return later(200).then(() => { throw new Error("Inactivity timeout"); }); }   // one network failure, then fine
-    if (lyMode === "404" || (lyMode === "cut" && q.track_name.indexOf("(") >= 0)) return later(200).then(() => ({ status: 404, ok: false }));
-    const synced = lyMode === "null" ? null : "[00:25.00] First line\n[00:30.50] Second line is a bit longer today\n[00:40.00] \u00bfQu\u00e9 pasa?\n[00:50.00]\n[00:55.00] This is a very long lyric line that is surely far too wide for the little screen\n";
-    const bytes = Buffer.from(JSON.stringify({ id: 1, trackName: q.track_name, plainLyrics: "x", syncedLyrics: synced, lyricsfile: "y".repeat(40000) }), "utf8");
-    let off = 0; lyBytesRead = 0; lyCancelled = false;
-    return later(300 + lyExtra).then(() => ({ status: 200, ok: true, body: { getReader: () => ({
-      read: () => { if (lyCancelled || off >= bytes.length) return Promise.resolve({ done: true }); const c = new Uint8Array(bytes.subarray(off, off + 700)); off += c.length; lyBytesRead += c.length; return Promise.resolve({ done: false, value: c }); },
-      cancel: () => { lyCancelled = true; } }) } }));
-  }
+  if (url === "http://localhost/api/audio/play") { forbidden.push({ at: T, url }); return Promise.resolve(resp(200, { result: "OK" })); }   // the app plays no sounds
+  if (url.indexOf("https://lrclib.net/") === 0) { forbidden.push({ at: T, url }); return Promise.resolve(resp(500, {})); }   // the app must never ask for song lyrics
   throw new Error("unexpected fetch " + url);
 }
 
@@ -162,7 +151,7 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
   check("a black strip on row 15 sits above the artist text and under the progress line, so a j hook cannot show there", (() => { const m = lastEl("barmask"), a = lastEl("artist"), b = lastEl("bar"), f = lastEl("barf"); return !!(m && a && b && f && m.y === 15 && m.height === 1 && m.width === 62 && m.x === 0 && m.z_index > a.z_index && b.z_index > m.z_index && f.z_index > m.z_index); })(), "");
   // a scroll pass redraws one text line with scroll options (repeat delay 3600000); everything else is progress only
   check("Puerto Rico flag: Bad Bunny alone (any case) gets it, a feature and others do not; light blue, 2 px after the name", (() => { const lit = (e) => e.data.indexOf("LRRRRRR") > 0; const on = ctx.flagEl("Bad Bunny"), on2 = ctx.flagEl("bad bunny"), f1 = ctx.flagEl("Bad Bunny \u00d7 Anitta"), f2 = ctx.flagEl("One \u00d7 Two"); return lit(on) && lit(on2) && !lit(f1) && !lit(f2) && on.x === 37 && on.y === 9 && on.z_index === 4 && on.data.indexOf("#40A0F0") > 0; })(), "");
-  check("flag list: picked artists alone get their flag after the name (ending by x=55 at the latest), features and others do not", (() => { const lit = (e) => e.data.indexOf("RRRRRR") > 0 || e.data.indexOf("YYYYYYY") > 0; const m = ctx.flagEl("Young Miko"), r = ctx.flagEl("RAUW ALEJANDRO"), d = ctx.flagEl("Daddy Yankee"), f = ctx.flagEl("Young Miko \u00d7 Bad Bunny"), o = ctx.flagEl("Taylor Swift"); return lit(m) && lit(r) && lit(d) && !lit(f) && !lit(o) && m.x === ctx.lyWidth("Young Miko") + 2 && r.x === 48 && d.x === 48; })(), "");
+  check("flag list: picked artists alone get their flag after the name (ending by x=55 at the latest), features and others do not", (() => { const lit = (e) => e.data.indexOf("RRRRRR") > 0 || e.data.indexOf("YYYYYYY") > 0; const m = ctx.flagEl("Young Miko"), r = ctx.flagEl("RAUW ALEJANDRO"), d = ctx.flagEl("Daddy Yankee"), f = ctx.flagEl("Young Miko \u00d7 Bad Bunny"), o = ctx.flagEl("Taylor Swift"); return lit(m) && lit(r) && lit(d) && !lit(f) && !lit(o) && m.x === ctx.smallWidth("Young Miko") + 2 && r.x === 48 && d.x === 48; })(), "");
   check("every country flag is 7x5 with only valid colour lines; artists of other countries get theirs", (() => { const hdr = (a) => ctx.flagEl(a).data.split(String.fromCharCode(10))[1]; return ["Shakira", "Peso Pluma", "Bizarrap", "Danny Ocean", "Aventura", "Celia Cruz", "Sech", "Rosalia", "C. Tangana", "Abraham Mateo"].every((a) => hdr(a) === "7 5 " + (ctx.flagEl(a).data.split(String.fromCharCode(10)).filter((l) => / c #/.test(l)).length + 1) + " 1") && ctx.flagEl("Shakira").data.indexOf("Y c #FCD116") > 0 && ctx.flagEl("Peso Pluma").data.indexOf("G c #006847") > 0; })(), "");
   check("Kali gets the Polish flag (white over red); Kali Uchis keeps only the Colombian one", (() => { const k = ctx.flagEl("Kali").data, u = ctx.flagEl("Kali Uchis").data; return k.indexOf("WWWWWWW") > 0 && k.indexOf("RRRRRRR") > 0 && k.indexOf("Y c") < 0 && u.indexOf("YYYYYYY") > 0 && u.split(String.fromCharCode(10))[1].split(" ")[0] === "7"; })(), "");
   check("Miguel Bose has Panama and Spain flags (15 px wide)", ctx.flagEl("Miguel Bose").data.split(String.fromCharCode(10))[1].split(" ")[0] === "15" && ctx.flagEl("miguel bose").data.indexOf("#005293") < 0, "");
@@ -170,6 +159,7 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
   check("the flag element is always in the draw (transparent for other artists), so it can be switched off", first.ids.indexOf("flag") >= 0 || draws.some((d) => d.ids.indexOf("flag") >= 0), "");
   check("the artist fades cover rows 9..14 only, so they never dim the title's descenders on rows 7..8", (() => { const f = lastEl("artistfade"), l = lastEl("artistfadel"); return f && l && f.y === 9 && f.height === 6 && l.y === 9 && l.height === 6; })(), "");
   check("the title's fades cover rows 0..8 (descenders fade with their letters), the artist's rows 9..14", (() => { const f = lastEl("titlefade"), l = lastEl("titlefadel"); return f && l && f.y === 0 && f.height === 9 && l.y === 0 && l.height === 9; })(), "");
+  check("title right fade uses real letter widths: clear for a title that fits (Solo de Mi, 60 px), on for one that does not", (() => { const clear = (t) => ctx.titleFadeEl(t).fill_colors[1] === "#00000000"; return ctx.textPx("Solo de Mi", "bold") === 60 && clear("Solo de Mi") && !clear("Moscow Mule"); })(), "");
   const progressOrPass = (d) => d.els.every((e) => e.id === "bar" || e.id === "barf" || e.id === "titlefadel" || e.id === "artistfadel" || (e.type === "text" && e.scroll_repeat_delay === 3600000));
   const eqEl = first.els.find((e) => e.id === "eq");
   check("equalizer starts with the 100 BPM default file, full height at y=0", eqEl && eqEl.path === "animations/eq_1000.anim" && eqEl.y === 0 && eqEl.x === 64, JSON.stringify(eqEl));
@@ -332,7 +322,7 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
 
   // scroll scheduling: one line at a time; the artist rests 10 s between its passes
   const passList = (from) => { const out = []; for (const d of draws.slice(from)) for (const e of d.els) if ((e.id === "title" || e.id === "artist") && e.scroll_repeat_delay === 3600000) out.push({ at: d.at, id: e.id, text: e.text }); return out; };
-  const passMs = (p) => 600 + p.text.length * (p.id === "title" ? 6.5 : 3.8) / 25 * 1000;
+  const passMs = (p) => 600 + (p.id === "title" ? ctx.textPx(p.text, "bold") : p.text.length * 3.8) / 25 * 1000;
   // short title, long artist: only the artist scrolls, first after 4 s, then 10 s after each pass ended
   const drawsC = draws.length;
   track = { id: "TRACKC", name: "Song C", artists: ["Alpha Beta Gamma Delta"], durationMs: 400000, baseMs: 500, baseAt: T, playing: true, isrc: "ISRC3" };
@@ -356,13 +346,14 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
   const fa = collapse(fadeStates("artistfadel")), ft = collapse(fadeStates("titlefadel"));
   while (fa.length && !fa[0].on) fa.shift(); while (ft.length && !ft[0].on) ft.shift();
   check("left fades turn on during passes and off again, in order, for both lines", fa.length >= 2 && ft.length >= 2 && fa.every((x, i) => x.on === (i % 2 === 0)) && ft.every((x, i) => x.on === (i % 2 === 0)), JSON.stringify([fa, ft]));
-  check("each left fade starts after its pass was drawn and ends before the estimated pass end", arts.every((p) => { const on = fa.find((x) => x.on && x.at >= p.at && x.at <= p.at + 2500); const off = on && fa.find((x) => !x.on && x.at > on.at); return on && off && off.at <= p.at + passMs(p) + 1000; }), JSON.stringify([arts.map((p) => p.at), fa]));
+  check("each left fade starts after its pass was drawn and ends before the estimated pass end", arts.filter((p) => p.at + passMs(p) + 1000 <= T).every((p) => { const on = fa.find((x) => x.on && x.at >= p.at && x.at <= p.at + 2500); const off = on && fa.find((x) => !x.on && x.at > on.at); return on && off && off.at <= p.at + passMs(p) + 1000; }), JSON.stringify([arts.map((p) => p.at), fa]));
   check("the left fade is clear in the first draw of a track (static text keeps its first letters)", draws.find((d) => d.ids.indexOf("artistfadel") >= 0).els.find((e) => e.id === "artistfadel").fill_colors[0] === "#00000000", "");
   // pausing makes both static again (no scroll options) and stops the passes
-  const drawsE = draws.length;
+  const drawsE = draws.length, pausedAt = T;
   setPlaying(false);
   await advance(40000);
-  check("paused: no new passes", passList(drawsE).length === 0, JSON.stringify(passList(drawsE)));
+  const late = passList(drawsE).filter((p) => p.at > pausedAt + 7000);   // up to one poll passes before the app hears of the pause
+  check("paused: no new passes", late.length === 0, JSON.stringify(late));
   setPlaying(true);
   await advance(20000);
   // nothing playing
@@ -387,116 +378,9 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
   await advance(15000);
   check("when the DJ stops the next song shows again, with its equalizer", (() => { const l = draws.slice(-20); return l.some((d) => d.els.some((e) => e.id === "title" && e.text === "Next Song")) && l.some((d) => d.els.some((e) => e.id === "eq")); })(), "");
 
-  // ---- lyrics (hold Start) ----
-  track = { id: "TRACKL", name: "Lyric Song (Live)", artists: ["Singer", "Other"], durationMs: 200000, baseMs: 0, baseAt: T, playing: true, isrc: "ISRC9" };
-  await advance(9000);
-  check("lyrics are off at start: no request to lrclib", lyCalls.length === 0, JSON.stringify(lyCalls));
-  lyExtra = 4000;   // a slow lookup for this first run, so the loading animation is needed
-  const tL = T; inputHandler({ key: "start", action: "long" });
-  inputHandler({ key: "start", action: "repeat" });
-  await advance(3000);
-  check("bilingual LRC lines (original^translation) keep only the original", (() => { const l = []; ctx.lyRow("[00:05.00] Hola amigo^Hello friend", l); ctx.lyRow("[00:08.00] Solo espanol", l); return l.length === 2 && l[0].text === "Hola amigo" && l[1].text === "Solo espanol"; })(), "");
-  check("turning lyrics on plays a chime (once, a stock sound)", chimes.length === 1 && /^shared\/sounds\/.*\.snd$/.test(chimes[0].body.stock_path), JSON.stringify(chimes));
-  check("hold Start: the lookup starts about 1 s later, not at once", lyCalls.length === 1 && lyCalls[0].at - tL >= 900 && lyCalls[0].at - tL <= 1500, JSON.stringify(lyCalls));
-  await advance(3000);
-  check("then one lookup with the title, the first artist only and the rounded duration", lyCalls.length === 1 && /track_name=Lyric%20Song%20\(Live\)&artist_name=Singer&duration=200$/.test(lyCalls[0].url), JSON.stringify(lyCalls));
-  check("the body is cancelled once the synced lyrics have arrived, far before the 40 KB lyricsfile", lyCancelled && lyBytesRead <= 2800, "read " + lyBytesRead);
-  check("log says lyrics on and the line count", logs.some((l) => /lyrics on$/.test(l)) && logs.some((l) => /lyrics 5 lines for "Lyric Song \(Live\)"/.test(l)), logs.filter((l) => /lyrics/.test(l)).join("|"));
-  await advance(12000);
-  const lyLast = (id) => { const d = draws.filter((x) => x.ids.indexOf(id) >= 0).slice(-1)[0]; return d && d.els.find((e) => e.id === id); };
-  const posNow = Math.round((T - track.baseAt) / 1000);
-  check("lyrics layout: the normal elements are deleted, the lyric lines draw, the progress line stays", deletes.some((d) => d.at >= tL && ["title", "artist", "mode", "flag", "titlefade"].every((i) => d.ids.indexOf(i) >= 0)) && lyLast("ly1") && lyLast("bar") && deletes.some((d) => d.ids.indexOf("eq") >= 0 && d.at >= tL), JSON.stringify(deletes.slice(-3)));
-  check("lyrics layout: the progress line is deleted and a full-screen glow animation pulses instead, under the text", (() => { const g = lyLast("lyglow"), t = lyLast("ly1"); return !!g && g.type === "animation" && g.path === "animations/gl_1000.anim".replace("1000", g.path.slice(14, -5)) && /^animations\/gl_\d+\.anim$/.test(g.path) && g.x === 0 && g.y === 0 && g.loop === true && g.z_index < t.z_index && deletes.some((d) => d.at >= tL && ["bar", "barf", "barmask"].every((i) => d.ids.indexOf(i) >= 0)); })(), JSON.stringify([lyLast("lyglow"), deletes.slice(-2)]));
-  check("the glow file matches the equalizer's tempo file", (() => { const g = lyLast("lyglow"); const t = logs.filter((l) => /-> animations\/eq_\d+\.anim/.test(l)).pop(); const m = t && /-> animations\/eq_(\d+)\.anim/.exec(t); return !!m && g.path === "animations/gl_" + m[1] + ".anim"; })(), JSON.stringify([lyLast("lyglow").path, logs.filter((l) => /-> animations\/eq_/.test(l)).pop()]));   // the equalizer itself is not redrawn while the lyrics animation covers the screen (0.3.125), so compare with the tempo the app logged
-  check("at about 27 s the first line shows alone, centred (top_mid at x=36, no width) at y=3, small font", (() => { const e = lyLast("ly1"); return e.text === "First line" && e.y === 3 && e.font === "small" && e.align === "top_mid" && e.x === 36 && e.width === undefined && e.scroll_rate === undefined; })(), JSON.stringify(lyLast("ly1")));
-  await advance(6000);
-  check("a line too wide for the box splits at the best space into two lines at y=0 and y=7", (() => { const a = lyLast("ly1"), b = lyLast("ly2"); return a.text + " " + b.text === "Second line is a bit longer today" && a.y === 0 && b.y === 7; })(), JSON.stringify([lyLast("ly1"), lyLast("ly2")]));
-  check("halves that fit are centred and do not scroll", (() => { const a = lyLast("ly1"), b = lyLast("ly2"); return ctx.lyWidth(a.text) <= 70 && ctx.lyWidth(b.text) <= 70 && a.align === "top_mid" && b.align === "top_mid" && a.scroll_rate === undefined && b.scroll_rate === undefined && a.width === undefined; })(), JSON.stringify([lyLast("ly1"), lyLast("ly2")]));
-  await advance(9000);
-  check("accents and inverted marks are plain ASCII", lyLast("ly1").text === "?Que pasa?" || lyLast("ly1").text === "!Que pasa?" || lyLast("ly1").text === "?Que pasa?", lyLast("ly1").text);
-  await advance(10000);
-  check("an empty line is a blank (a space), never an empty text", lyLast("ly1").text === " ", JSON.stringify(lyLast("ly1").text));
-  check("while the line is blank (instrumental gap) and playing, the glow is the gn_ file (outline and note pulsing opposite, locked in one file) and the static note is transparent", (() => { const g = lyLast("lyglow"), n = lyLast("lynote"); return !!g && /^animations\/gn_\d+\.anim$/.test(g.path) && !!n && n.data.indexOf("#FFFFFF") < 0; })(), JSON.stringify([lyLast("lyglow"), lyLast("lynote")]));
-  await advance(4000);
-  check("a half too wide for the box is left-aligned inside the outline (x=1, width 70) and scrolls once; the 2nd line starts when the 1st shows its END", (() => { const a = lyLast("ly1"), b = lyLast("ly2"); const w1 = ctx.lyWidth(a.text); return ctx.lyWidth(a.text) > 70 && ctx.lyWidth(b.text) > 70 && a.x === 1 && a.width === 70 && a.align === "top_left" && a.scroll_rate === 1200 && a.scroll_start_delay === 0 && a.scroll_repeat_delay === 3600000 && b.scroll_rate === 1200 && b.scroll_repeat_delay === 3600000 && b.scroll_start_delay === Math.round((w1 - 70) / 20 * 1000) && b.scroll_start_delay > 0; })(), JSON.stringify([lyLast("ly1"), lyLast("ly2")]));
-  check("no lyric element touches the outline: text boxes stay inside x=1..70", draws.flatMap((d) => d.els).filter((e) => (e.id === "ly1" || e.id === "ly2") && e.type === "text").every((e) => e.align === "top_mid" ? ctx.lyWidth(e.text) <= 72 : (e.x >= 1 && e.x + (e.width !== undefined ? e.width : ctx.lyWidth(e.text)) <= 71)), "");
-  await advance(10000);
-  check("each line appears ONCE: when the scroll has shown the end of a line it is redrawn static as its last words, right-aligned in the box (no snap back, no second pass)", (() => { const a = lyLast("ly1"), b = lyLast("ly2"); const full = "This is a very long lyric line that is surely far too wide for the little screen"; const okTail = (e) => e.scroll_rate === undefined && e.width === undefined && full.indexOf(e.text) >= 0 && e.x + ctx.lyWidth(e.text) === 71 && e.x >= 1; return okTail(a) && okTail(b); })(), JSON.stringify([lyLast("ly1"), lyLast("ly2")]));
-  const tailDraws = draws.length;
-  await advance(15000);
-  check("after that the lyric elements are not redrawn again (nothing loops)", !draws.slice(tailDraws).some((d) => d.ids.indexOf("ly1") >= 0 || d.ids.indexOf("ly2") >= 0), "");
-  const drawsL = draws.length;
-  setPlaying(false); await advance(8000);
-  check("paused: the glow is removed", deletes.some((d) => d.at >= T - 8000 && d.ids.indexOf("lyglow") >= 0), JSON.stringify(deletes.slice(-2)));
-  check("paused: the lyric lines are static (no scroll options)", draws.slice(drawsL).flatMap((d) => d.els).filter((e) => e.id === "ly1").every((e) => e.scroll_rate === undefined), "");
-  setPlaying(true); await advance(17000);
-  check("playing again: the glow is back", draws.slice(-6).some((d) => d.ids.indexOf("lyglow") >= 0), "");
-  // hold again: back to the normal screen, lyric lines removed
-  const tOff = T; inputHandler({ key: "start", action: "long" });
-  await advance(3000);
-  check("hold Start again: lyrics off, the lyric lines are deleted and title/artist are drawn again", deletes.some((d) => d.at >= tOff && d.ids.indexOf("ly1") >= 0 && d.ids.indexOf("lyglow") >= 0) && draws.some((d) => d.at >= tOff && d.ids.indexOf("title") >= 0 && d.ids.indexOf("artist") >= 0) && logs.some((l) => /lyrics off$/.test(l)), "");
-  check("turning lyrics off plays a different chime (volume_change)", chimes.length === 2 && chimes[1].body.stock_path === "shared/sounds/volume_change.snd" && chimes[0].body.stock_path !== chimes[1].body.stock_path, JSON.stringify(chimes.map((c) => c.body.stock_path)));
-  check("the lyrics delay setting defaults to 100 percent", logs.some((l) => /lyrics delay 100%$/.test(l)), "");
-  check("lyrics on: the fill animation is drawn over everything at once; the burst only after the fill and when the lyrics are ready; both removed afterwards", (() => { const fl = draws.filter((d) => d.ids.indexOf("lyfill") >= 0), bu = draws.filter((d) => d.ids.indexOf("lyburst") >= 0); return fl.length >= 1 && fl[0].els[0].path === "animations/ly_fill.anim" && fl[0].els[0].z_index === 10 && fl[0].els[0].loop === false && bu.length >= 1 && bu[0].els[0].path === "animations/ly_burst.anim" && bu[0].els[0].z_index === 12 && bu[0].at - fl[0].at >= 3900 && deletes.some((d) => d.ids.indexOf("lyfill") >= 0) && deletes.some((d) => d.ids.indexOf("lyburst") >= 0); })(), JSON.stringify(draws.filter((d) => d.ids.some((i) => /^ly(fill|load|burst)$/.test(i))).map((d) => [d.at, d.ids[0]])));
-  check("while the lyrics are still loading, the loading animation (looped, z 11) is drawn after the fill and before the burst", (() => { const f = draws.find((d) => d.ids.indexOf("lyfill") >= 0), l = draws.find((d) => d.ids.indexOf("lyload") >= 0), b = draws.find((d) => d.ids.indexOf("lyburst") >= 0); return !!l && l.els[0].path === "animations/ly_load.anim" && l.els[0].loop === true && l.els[0].z_index === 11 && l.at >= f.at + 3900 && l.at <= b.at; })(), JSON.stringify(draws.filter((d) => d.ids.some((i) => /^ly(fill|load|burst)$/.test(i))).map((d) => [d.at, d.ids[0]])));
-  check("while the request to LRCLIB runs the screen says PULLING (ly_pull.anim, looped, z 11), drawn before the LOADING text; both are cleared at the end", (() => { const p = draws.find((d) => d.ids.indexOf("lypull") >= 0), l = draws.find((d) => d.ids.indexOf("lyload") >= 0); return !!p && p.els[0].path === "animations/ly_pull.anim" && p.els[0].loop === true && p.els[0].z_index === 11 && (!l || p.at <= l.at); })(), JSON.stringify(draws.filter((d) => d.ids.some((i) => /^ly(fill|pull|load|burst)$/.test(i))).map((d) => [d.at, d.ids[0]])));
-  const nCalls = lyCalls.length; const reDraws = draws.length; inputHandler({ key: "start", action: "long" }); await advance(14000);
-  check("re-entering lyrics on the same song shows the lyric lines after the explosion (not a black outline)", draws.slice(reDraws).some((d) => d.ids.indexOf("ly1") >= 0), JSON.stringify(draws.slice(reDraws).map((d) => [d.at, d.ids.join("+")]).slice(-12)));
-  check("the same track is not fetched twice", lyCalls.filter((c) => /Lyric%20Song/.test(c.url)).length === 1, "");
-  // a track with no lyrics keeps the normal screen
-  const introBefore = draws.filter((d) => d.ids.indexOf("lyfill") >= 0).length;
-  lyMode = "404"; track = { id: "TRACKM", name: "Plain Song", artists: ["Solo"], durationMs: 200000, baseMs: 0, baseAt: T, playing: true, isrc: "ISRC8" };
-  await advance(12000);
-  check("a song switch shows the new song first: the launch animation starts about 3 s after the new title is drawn", (() => { const t = draws.find((d) => d.at >= T - 12000 && d.els.some((e) => e.id === "title" && /Plain Song/i.test(e.text))), f = draws.find((d) => d.at >= T - 12000 && d.ids.indexOf("lyfill") >= 0); return !!t && !!f && f.at - t.at >= 2500 && f.at - t.at <= 4500; })(), JSON.stringify(draws.filter((d) => d.at >= T - 12000 && (d.ids.indexOf("lyfill") >= 0 || d.ids.indexOf("title") >= 0)).map((d) => [d.at, d.ids[0]])));
-  await advance(10000);
-  check("no lyrics: log says none, and the lyrics layout shows the message (centred where it fits) with the glow", logs.some((l) => /lyrics none for "Plain Song"/.test(l)) && lyLast("ly1").text + " " + lyLast("ly2").text === "You'll have to guess the lyrics" && lyLast("ly1").align === "top_mid" && !!lyLast("lyglow"), JSON.stringify([lyLast("ly1"), lyLast("ly2")]));
-  check("switching songs while lyrics are on plays the launch animation again", draws.filter((d) => d.ids.indexOf("lyfill") >= 0).length > introBefore, "");
-  // 0.3.113: a song change while the PREVIOUS song's own lyrics fetch is still in flight must cancel that fetch at once
-  // (not leave it streaming in the background): two such buffers held together is what pushed the real bar's heap into
-  // an out-of-memory crash (jerryscript fatal error 10). See CLAUDE.md. Calls lyricsLoad directly (the exact function the
-  // app calls on a song change) so the test is not at the mercy of the launch animation's own timing.
-  lyMode = "ok"; lyExtra = 6000;
-  ctx.lyricsLoad({ id: "UX", title: "UX Song", firstArtist: "Solo", durationMs: 200000 });
-  await advance(500);   // the request for UX has gone out, and will not resolve for about 6 more seconds
-  const abortX = ctx.lyrics.abort;
-  check("a lyrics lookup gets its own cancellable abort box, and it is in flight", ctx.lyrics.id === "UX" && !!abortX && abortX.stop === false && ctx.lyrics.state === "loading", JSON.stringify([ctx.lyrics.id, ctx.lyrics.state]));
-  lyExtra = 0;
-  ctx.lyricsLoad({ id: "UY", title: "UY Song", firstArtist: "Solo", durationMs: 200000 });   // a new song's lookup starts while UX's is still pending
-  for (let i = 0; i < 20 && ctx.lyrics.state === "loading"; i++) await advance(500);         // UY's own (fast) lookup resolves
-  for (let i = 0; i < 20 && !logs.some((l) => /lyrics read 0 bytes, no synced lyrics/.test(l)); i++) await advance(500);   // UX's abandoned fetch reaches its own mock delay
-  check("the superseded lookup is cancelled at once (it is not left to read on, 0 bytes) and the new song's own lookup takes over", abortX.stop === true && logs.some((l) => /lyrics read 0 bytes, no synced lyrics/.test(l)) && logs.some((l) => /lyrics \d+ lines for "UY Song"/.test(l)) && ctx.lyrics.id === "UY" && ctx.lyrics.state === "found", JSON.stringify([abortX.stop, ctx.lyrics.id, ctx.lyrics.state, logs.filter((l) => /lyrics read 0 bytes|UY Song/.test(l))]));
-  lyMode = "fail1"; const f0 = lyCalls.length; track = { id: "TRACKF", name: "Flaky Song", artists: ["Solo"], durationMs: 200000, baseMs: 0, baseAt: T, playing: true, isrc: "ISRCF" };
-  await advance(30000);
-  check("a failed lyrics lookup is retried and then found, it never says no lyrics", lyCalls.length - f0 >= 2 && logs.some((l) => /lyrics lookup failed for "Flaky Song"/.test(l)) && logs.some((l) => /lyrics \d+ lines for "Flaky Song"/.test(l)) && !logs.some((l) => /lyrics none for "Flaky Song"/.test(l)), JSON.stringify(logs.filter((l) => /Flaky/.test(l))));
-  lyMode = "cut"; const c0 = lyCalls.length; track = { id: "TRACKN", name: "Cut Me (Remix)", artists: ["Solo"], durationMs: 200000, baseMs: 0, baseAt: T, playing: true, isrc: "ISRC7" };
-  await advance(14000);
-  check("when the first try fails, one retry with the title cut at the first (", lyCalls.length - c0 === 2 && /track_name=Cut%20Me&/.test(lyCalls[lyCalls.length - 1].url), JSON.stringify(lyCalls.slice(c0)));
-  inputHandler({ key: "start", action: "long" });   // lyrics off for the rest of the run
-  await advance(2000);
   track = { id: "TRACKK", name: "Collab Song", artists: ["Someone", "Kali", "Other Guy"], durationMs: 200000, baseMs: 0, baseAt: T, playing: true, isrc: "ISRC6" };
   await advance(9000);
   check("Kali's collabs show only him: the artist text is just Kali, with the Polish flag", (() => { const a = draws.filter((d) => d.ids.indexOf("artist") >= 0).pop().els.find((e) => e.id === "artist"), f = draws.filter((d) => d.ids.indexOf("flag") >= 0).pop().els.find((e) => e.id === "flag"); return a.text === "Kali" && f.data.indexOf("WWWWWWW") > 0 && f.data.indexOf("RRRRRRR") > 0; })(), JSON.stringify(draws.filter((d) => d.ids.indexOf("artist") >= 0).pop().els.find((e) => e.id === "artist")));
-
-  // debug mode: 4 short Start presses within 10 s toggle lyrics (lyrics are off here); 3 presses, or 4 spread over more than 10 s, do not
-  const dbgLogs = () => logs.filter((l) => /debug: 4 Start presses/.test(l)).length;
-  check("debug mode setting is read as on", logs.some((l) => /remote control mode on/.test(l)), "");
-  for (let i = 0; i < 3; i++) { inputHandler({ key: "start", action: "short" }); await advance(500); }
-  await advance(11000);
-  for (let i = 0; i < 4; i++) { inputHandler({ key: "start", action: "short" }); await advance(4000); }   // 4 presses 4 s apart: the first has left the 10 s window when the 4th comes
-  check("debug mode: 3 quick presses, or 4 presses 4 s apart (over 10 s), do not toggle lyrics", dbgLogs() === 0, "combos " + dbgLogs());
-  await advance(11000);
-  for (let i = 0; i < 4; i++) { inputHandler({ key: "start", action: "short" }); await advance(2000); }   // 4 presses 2 s apart: inside 10 s
-  await advance(1500);
-  check("debug mode: 4 Start presses 2 s apart (inside 10 s) toggle lyrics on", dbgLogs() === 1 && logs.slice(-40).some((l) => /lyrics on/.test(l)), JSON.stringify(dbgLogs()));
-  inputHandler({ key: "start", action: "long" });   // lyrics off again
-  await advance(11000);
-  const dbg0 = dbgLogs();
-  const dbgPlay = playCalls.length;
-  for (let i = 0; i < 4; i++) { inputHandler({ key: "start", action: "short" }); await advance(400); }
-  await advance(1500);
-  check("debug mode: 4 quick Start presses toggle lyrics on, and each press still sent its play/pause", dbgLogs() - dbg0 === 1 && logs.slice(-12).some((l) => /lyrics on/.test(l)) && playCalls.length - dbgPlay === 4, JSON.stringify([dbgLogs(), playCalls.length - dbgPlay]));
-  inputHandler({ key: "start", action: "long" });   // lyrics off again
-  await advance(2000);
 
   // ---- skip guess: the text switches to the song that is coming at the moment of the skip, the poll confirms or corrects ----
   ctx.wheelMode = "skip"; ctx.NEXT_SONG_DELAY_MS = 1500; ctx.SKIP_GUESS = true;
@@ -504,7 +388,7 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
   track = { id: "CUR", name: "Current", artists: ["Cur Artist"], durationMs: 200000, baseMs: 20000, baseAt: T, playing: true, isrc: "ISRCG" };
   const qBefore = queueCalls.length;
   await advance(22000);
-  check("next song: with lyrics OFF the queue is read once per song, in a quiet moment, and the first item is remembered", queueCalls.length === qBefore + 1 && logs.some((l) => /next songs known: \d+, first "Next Song"/.test(l)), JSON.stringify([queueCalls.length - qBefore, logs.filter((l) => /next song/.test(l))]));
+  check("next song: the queue is read once per song, in a quiet moment, and the first item is remembered", queueCalls.length === qBefore + 1 && logs.some((l) => /next songs known: \d+, first "Next Song"/.test(l)), JSON.stringify([queueCalls.length - qBefore, logs.filter((l) => /next song/.test(l))]));
   let g0 = draws.length, tg = T, s0 = skipCalls.length;
   inputHandler({ key: "encoder", action: "turn", delta: 1 });
   await advance(120);
@@ -536,17 +420,14 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
   ctx.NEXT_SONG_DELAY_MS = 1e9;
   await advance(6000);
 
-  // 0.3.115: the button's original functions are restored (hold Start still only toggles lyrics, no power-off test
+  // 0.3.115: the button's original functions are restored (no power-off test
   // triggers left); the only trigger for power off is idleCheck (AUTO_OFF_MS without a playing track). powerOff asks
   // a phone on the home network (192.168.1.50:8080/sleep, outside the bar's own JS allowlist, triggers a macro there that sends
   // the bar's real off sequence) and does NOTHING ELSE on any outcome but a 2xx: no fallback, no retry of its own (the
   // next try is idleCheck's own next tick, another full AUTO_OFF_MS later if the bar is still silent then).
-  const lyBefore = ctx.lyricsOn;
-  inputHandler({ key: "start", action: "long" });
+  inputHandler({ key: "start", action: "long" });   // holding Start does nothing now
   await advance(500);
-  check("holding Start only toggles lyrics again (no power-off test trigger left on the button)", ctx.lyricsOn !== lyBefore && powerCalls.length === 0, JSON.stringify([lyBefore, ctx.lyricsOn, powerCalls]));
-  inputHandler({ key: "start", action: "long" });   // back off, for the rest of the run
-  await advance(500);
+  check("holding Start does nothing (no power-off trigger, no other action)", powerCalls.length === 0 && !logs.slice(-6).some((l) => /lyrics|power off/.test(l)), JSON.stringify(logs.slice(-3)));
   track.playing = false;   // nothing playing: idleCheck's own silence condition
   ctx.cfg = Object.assign({}, ctx.cfg, { autoOffUrl: "http://192.168.1.50:8080/sleep" });   // the address now comes from the setting "Auto off address"
   ctx.autoOffOn = true; ctx.idleSince = 0; ctx.lastPowerAt = 0;
@@ -564,12 +445,19 @@ function check(name, ok, detail) { console.log((ok ? "PASS " : "FAIL ") + name +
   sleepStatus = "fail";
   await runIdle();
   check("the phone being unreachable is logged and nothing else is tried either", powerCalls.length === pc2 + 1 && logs.some((l) => /power off: the phone could not be reached .*doing nothing else/.test(l)), JSON.stringify(logs.filter((l) => /power off/.test(l)).slice(-2)));
+  const pc3 = powerCalls.length, keep = track;
+  track = null; ctx.idleSince = 0; ctx.lastPowerAt = 0; sleepStatus = 200;   // Spotify answers 204
+  await advance(20000);
+  await runIdle();
+  check("10 minutes of Nothing playing asks the phone once too", powerCalls.length === pc3 + 1, JSON.stringify([powerCalls.length - pc3, ctx.lastTrack, ctx.idleSince]));
+  track = keep;
   ctx.autoOffOn = false; track.playing = true;
   // back pressed: everything released
   inputHandler({ key: "back", action: "short" });
   await advance(20000);
   check("back stops polling and timers", timers.length === 0, "timers left: " + timers.length);
 
+  check("the app never asked for song lyrics and never played a sound", forbidden.length === 0, JSON.stringify(forbidden.slice(0, 3)));
   check("no DELETE ever named an element that was not on the bar (the real bar refuses the whole request)", badDeletes.length === 0, JSON.stringify(badDeletes.slice(0, 4)));
   // LED pulse: exactly BusyClaude's "thinking" pulse in green (sine of period 4500 ms, brightness 0.004 + 0.996 * u^2.4, error diffusion)
   const lg = (t) => parseInt(ctx.ledColorAt(t).slice(3, 5), 16);

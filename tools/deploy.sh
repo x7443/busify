@@ -31,7 +31,7 @@ if [ "$MODE" = "fast" ]; then
   curl -s -m 8 "$B/api/version" || { echo "bar not reachable"; exit 1; }; echo
   # The installed app lives in /ext/user_assets/$ID with its animations/ folder: they are there already or this will not work
   have="$(curl -s -m 20 "$B/api/storage/list?path=/ext/user_assets/$ID/animations" | grep -o '\.anim' | wc -l)"
-  [ "$have" -gt 100 ] || { echo "only $have animation files on the bar: run the full deploy (bash tools/deploy.sh) first"; exit 1; }
+  [ "$have" -gt 70 ] || { echo "only $have animation files on the bar: run the full deploy (bash tools/deploy.sh) first"; exit 1; }
   step "quit"
   curl -s -m 15 -X POST "$B/api/apps/quit" -w " HTTP %{http_code}
 "; sleep 1
@@ -65,7 +65,7 @@ echo "$R" | grep -oE '"version":"[^"]+"' | head -1
 [ -n "$KEY" ] || { echo "stage failed: $R"; exit 1; }
 
 step "install"
-C="$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST "$B/api/apps/install?install_key=$KEY")"
+C="$(curl -s -m 180 -o /dev/null -w '%{http_code}' -X POST "$B/api/apps/install?install_key=$KEY")"
 echo "HTTP $C"
 if [ "$C" != 200 ]; then
   echo "install failed. If it keeps answering 400 Bad Request, restart the bar itself and run this again."

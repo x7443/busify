@@ -1,5 +1,5 @@
 // Watches the bar's log for an app crash (jerryscript fatal error / JS fatal event), saves the last 120 lines to
-// docs/crash-<time>.txt the moment it appears, then relaunches the app. Run alongside stress.js.
+// docs/crash-<time>.txt the moment it appears, then relaunches the app.
 //   BAR=10.0.4.20 node tools/crashwatch.js        (REAL_BAR_OK=1 not needed: it only reads the log and relaunches Busify)
 const fs = require("fs"), path = require("path");
 const BAR = process.env.BAR || "10.0.4.20", ID = "app.dacreator.busify";

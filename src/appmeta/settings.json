@@ -32,13 +32,6 @@
       "default": "120",
       "max_length": 6
     },
-    "lyrics_delay_pct": {
-      "type": "string",
-      "label": "Lyrics timing (percent)",
-      "description": "Lower = lyrics sooner, higher = later. Default 100",
-      "default": "100",
-      "max_length": 4
-    },
     "timed_leds": {
       "type": "boolean",
       "label": "LED fade",
@@ -51,12 +44,6 @@
       "description": "Optional. Called after 10 min without music. Leave empty to turn off",
       "default": "",
       "max_length": 120
-    },
-    "debug_mode": {
-      "type": "boolean",
-      "label": "Remote control mode",
-      "description": "4 Start presses within 10 s switch lyrics, for remote control",
-      "default": false
     }
   }
 }
