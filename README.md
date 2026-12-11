@@ -6,7 +6,6 @@ Busify shows what is playing on Spotify right now and lets you control it from t
 
 <img src="screenshots/front-4@8x.png" width="576" alt="Busify, the front display">
 <img src="screenshots/front-5@8x.png" width="576" alt="Busify, the front display">
-<img src="screenshots/back-1@8x.png" width="480" alt="Busify, the back display">
 <img src="screenshots/back-2@8x.png" width="480" alt="Busify, the back display">
 
 ## How to use
